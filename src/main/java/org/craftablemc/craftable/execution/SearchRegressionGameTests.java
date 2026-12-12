@@ -225,6 +225,88 @@ public final class SearchRegressionGameTests {
         helper.succeed();
     }
 
+    @GameTest(templateNamespace = "minecraft", template = EMPTY)
+    public static void ordinaryCraftUsesAFundedNetPositiveSelfProducer(GameTestHelper helper) {
+        var player = PlanningTestSupport.player(helper);
+        var manager = player.getServer().getRecipeManager();
+        var original = List.copyOf(manager.getRecipes());
+        var root = recipe("self_producer_consumer", Items.DIAMOND, Items.STICK);
+        var producer = recipe("self_producer_copy", new ItemStack(Items.STICK, 2), Items.STICK, Items.FLINT, Items.FLINT);
+        var request = CraftRequest.one(root.id());
+        var seed = source(0, Items.STICK, 1);
+        var funded = List.of(seed, source(1, Items.FLINT, 2));
+        try {
+            manager.replaceRecipes(List.of(root, producer));
+            var catalog = new CraftingRecipes(player, true);
+            // 普通配方同样可以先复制种子。重复的辅料槽必须由真实的两份材料支付。
+            // Ordinary crafting can copy a seed too; two identical auxiliary slots need two actual items.
+            var copy = new CraftSearch(catalog, request, funded, logical(), 2, p -> null).run();
+            helper.assertValueEqual(copy.code(), CraftingResultCode.CREATED, "Funded self-producer could not supply ordinary crafting");
+            var plan = copy.plan().orElseThrow();
+            helper.assertTrue(catalog.validate(plan), "Seeded plan failed real recipe replay");
+            helper.assertValueEqual(plan.steps().stream().map(step -> step.recipe().id()).toList(),
+                    List.of(producer.id(), root.id()), "Seed was consumed before the copy ran");
+            helper.assertValueEqual(PlanningTestSupport.count(plan.surplus(), Items.STICK), 1, "Funded copy did not retain one stick");
+            helper.assertValueEqual(plan.extractions().stream().filter(e -> e.expected().is(Items.FLINT))
+                    .mapToInt(CraftPlan.Extraction::count).sum(), 2, "One piece of flint paid for both auxiliary slots");
+
+            var shortCopy = new CraftSearch(catalog, request, List.of(seed, source(1, Items.FLINT, 1)),
+                    logical(), 2, p -> null).run();
+            assertDirectSeedUse(helper, shortCopy, root.id());
+            var tightStepLimit = new CraftSearch(catalog, request, funded, logical(), 1, p -> null).run();
+            assertDirectSeedUse(helper, tightStepLimit, root.id());
+            var missingSeed = new CraftSearch(catalog, request, List.of(source(1, Items.FLINT, 2)), logical(), 2, p -> null).run();
+            helper.assertValueEqual(missingSeed.code(), CraftingResultCode.MISSING_INGREDIENTS, "A self-producer bootstrapped without a seed");
+            helper.assertTrue(missingSeed.completeSearch() && missingSeed.plan().isEmpty(), "Missing seed did not give a proven shortage");
+
+            // 一批需要两份种子时，直接消耗其中一份同样会断掉下一次复制。
+            // When copying needs two seeds, direct use of either seed also prevents the next copy.
+            manager.replaceRecipes(List.of(root, recipe("self_producer_copy", new ItemStack(Items.STICK, 3),
+                    Items.STICK, Items.STICK, Items.FLINT)));
+            var twoSeedCatalog = new CraftingRecipes(player, true);
+            var twoSeeds = new CraftSearch(twoSeedCatalog, request, List.of(source(0, Items.STICK, 2), source(1, Items.FLINT, 1)),
+                    logical(), 2, p -> null).run();
+            helper.assertValueEqual(twoSeeds.code(), CraftingResultCode.CREATED, "Funded two-seed producer failed");
+            var twoSeedPlan = twoSeeds.plan().orElseThrow();
+            helper.assertTrue(twoSeedCatalog.validate(twoSeedPlan), "Two-seed plan failed real recipe replay");
+            helper.assertValueEqual(PlanningTestSupport.count(twoSeedPlan.surplus(), Items.STICK), 2,
+                    "Direct use left too few seeds to copy again");
+        } finally {
+            manager.replaceRecipes(original);
+            PlanningTestSupport.remove(player);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = "minecraft", template = EMPTY)
+    public static void ordinaryCraftDoesNotFundANonPositiveSelfProducer(GameTestHelper helper) {
+        var player = PlanningTestSupport.player(helper);
+        var manager = player.getServer().getRecipeManager();
+        var original = List.copyOf(manager.getRecipes());
+        var root = recipe("self_producer_consumer", Items.DIAMOND, Items.STICK);
+        try {
+            // 消耗额外材料并返还同样数量的种子，不能作为保留种子的路线。
+            // Returning the same amount of seed at extra cost cannot preserve the seed.
+            manager.replaceRecipes(List.of(root, recipe("self_producer_no_gain", Items.STICK, Items.STICK, Items.FLINT)));
+            var result = new CraftSearch(new CraftingRecipes(player, true), CraftRequest.one(root.id()),
+                    List.of(source(0, Items.STICK, 1), source(1, Items.FLINT, 1)), logical(), 2, p -> null).run();
+            assertDirectSeedUse(helper, result, root.id());
+        } finally {
+            manager.replaceRecipes(original);
+            PlanningTestSupport.remove(player);
+        }
+        helper.succeed();
+    }
+
+    private static void assertDirectSeedUse(GameTestHelper helper, SearchResult result, ResourceLocation root) {
+        helper.assertValueEqual(result.code(), CraftingResultCode.CREATED, "Direct use of the seed should remain available");
+        var plan = result.plan().orElseThrow();
+        helper.assertValueEqual(plan.steps().stream().map(step -> step.recipe().id()).toList(), List.of(root),
+                "Direct route paid for an unnecessary or unfunded copy");
+        helper.assertTrue(plan.extractions().stream().allMatch(e -> e.expected().is(Items.STICK)),
+                "Direct route consumed copy materials");
+    }
+
     private static CraftRequest rod() { return request("fishing_rod", false); }
     private static CraftRequest request(String id, boolean partial) {
         return CraftRequest.one(ResourceLocation.withDefaultNamespace(id)).withPartial(partial);
@@ -258,10 +340,14 @@ public final class SearchRegressionGameTests {
         return List.copyOf(result);
     }
     private static RecipeHolder<?> recipe(String id, Item output, Item... inputs) {
+        return recipe(id, new ItemStack(output), inputs);
+    }
+
+    private static RecipeHolder<?> recipe(String id, ItemStack output, Item... inputs) {
         var ingredients = NonNullList.<Ingredient>create();
         for (Item input : inputs) ingredients.add(Ingredient.of(input));
         return new RecipeHolder<>(ResourceLocation.withDefaultNamespace(id),
-                new ShapelessRecipe("", CraftingBookCategory.MISC, new ItemStack(output), ingredients));
+                new ShapelessRecipe("", CraftingBookCategory.MISC, output, ingredients));
     }
     private static List<Object> sourceKeys(List<ResourceLedger.Source> sources) {
         return CraftPlan.stackKeys(sources.stream().map(ResourceLedger.Source::stack).toList());

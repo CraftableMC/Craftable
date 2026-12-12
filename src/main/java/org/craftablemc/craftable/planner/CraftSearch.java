@@ -376,7 +376,7 @@ public final class CraftSearch {
                 Grid grid = state.grids.get(finish.grid);
                 if (!grid.missing && finish.recipe.furnace() != null && !fuelReady(state, grid, finish)) continue;
                 state.grids.remove(finish.grid);
-                state.active.remove(finish.recipe.id());
+                if (grid.ownsActive) state.active.remove(finish.recipe.id());
                 if (grid.missing) {
                     if (!partialMode) continue;
                     if (grid.parent != null && state.steps.size() == grid.startSteps
@@ -449,19 +449,23 @@ public final class CraftSearch {
                 Need need = selected == null || originalNeed.ingredient.isCustom() ? originalNeed : new Need(Ingredient.of(selected.output()),
                         originalNeed.grid, originalNeed.slot, originalNeed.path, originalNeed.depth, originalNeed.producersOnly);
                 var existing = need.producersOnly ? List.<ResourceLedger.Taken>of() : state.ledger.choices(need.ingredient);
+                var parentGrid = state.grids.get(need.grid);
+                var parent = parentGrid.recipe;
+                boolean canProduce = !parentGrid.stockOnly && !recipes.requiresExistingProcessingInput(parent);
+                var copy = canProduce && !partialMode && existing.size() == 1
+                        ? preferredSeededProducer(state, need, existing.getFirst(), pinnedId) : null;
                 // 保留具体首选续算；备用分支从未改动前像复制，无法保留额外备用也不能丢弃首条路线。
                 // Keep the concrete preferred continuation in place. Backups
                 // must be copied from the untouched preimage, but inability to
                 // retain another backup must never discard this first route.
-                Consumer<State> preferred = null;
+                Consumer<State> preferred = copy == null ? null : s -> expandRecipe(s, copy, need.path, need.depth, need, true);
                 List<Consumer<State>> branches = new ArrayList<>();
                 for (var taken : existing) {
                     if (preferred == null) { preferred = s -> bind(s, need, taken); continue; }
                     if (!canFork(state, branches.size())) break;
                     branches.add(s -> bind(s, need, taken));
                 }
-                var parent = state.grids.get(need.grid).recipe;
-                boolean allowProducers = !existingOnly && !recipes.requiresExistingProcessingInput(parent);
+                boolean allowProducers = !existingOnly && canProduce;
                 boolean deferProducers = allowProducers && !partialMode && !existing.isEmpty();
                 if (deferProducers && (!recipes.producing(need.ingredient).isEmpty() || recipes.hasUnsupportedProducer(need.ingredient))
                         && canFork(state, branches.size()))
@@ -488,7 +492,7 @@ public final class CraftSearch {
                 if (!candidates.isEmpty()) {
                     boolean automatic = pinnedId == null && request.selections().keySet().stream()
                             .noneMatch(path -> path.startsWith(need.path + "."));
-                    candidates.removeIf(e -> state.active.contains(e.id()) || recipes.isExactInverse(e, parent)
+                    candidates.removeIf(e -> recipes.isExactInverse(e, parent)
                             || pinnedId == null && e.collectsWater()
                             || recipes.requiresExistingProcessingInput(e) && !state.ledger.has(e.requirements().getFirst().ingredient())
                             || automatic && recipes.cannotImproveDemand(e, need.ingredient, parent));
@@ -499,6 +503,8 @@ public final class CraftSearch {
                 CraftingResultCode blockedReason = null;
                 int considered = 0;
                 for (Entry candidate : candidates) {
+                    boolean repeat = state.active.contains(candidate.id());
+                    if (repeat && (partialMode || candidate.furnace() != null)) continue;
                     // 可达性属于候选的输入而非仅其产物：经木板可达木棍不代表已有竹子起点。
                     // 无起点且锁定的转换不能成为拒绝另一条已解锁目标有效准备的理由。
                     // Reachability belongs to a candidate's inputs, not merely
@@ -527,16 +533,29 @@ public final class CraftSearch {
                         continue;
                     }
                     if (!reachable.contains(candidate.output().getItem())) continue;
+                    boolean stockCountsCoverInputs = repeat && stockCoversInputGroups(candidate, state.ledger);
+                    // 多槽可选原料的计数可能重叠；首轮重入允许正常搜寻补足可选项。
+                    // Counts may overlap across alternative slots. The first re-entry may prepare a missing choice.
+                    boolean allowPreparation = repeat && (!stockCountsCoverInputs || candidate.requirements().size() > 1
+                            && candidate.requirements().stream().anyMatch(r -> r.ingredient().getItems().length > 1));
+                    if (allowPreparation && !stockCountsCoverInputs && !canPrepareRepeat(candidate, state, need.depth)) continue;
+                    boolean alreadyReentered = allowPreparation && state.grids.values().stream()
+                            .anyMatch(grid -> !grid.ownsActive && grid.recipe.id().equals(candidate.id()));
+                    if (alreadyReentered) {
+                        budget.truncate();
+                        if (!stockCountsCoverInputs) continue;
+                    }
+                    boolean stockOnly = repeat && (!allowPreparation || alreadyReentered);
                     if (++considered > SearchBudget.MAX_CANDIDATES || need.depth >= SearchBudget.MAX_DEPTH) {
                         budget.truncate();
                         break;
                     }
                     if (preferred == null) {
-                        preferred = s -> expandRecipe(s, candidate, need.path, need.depth, need);
+                        preferred = s -> expandRecipe(s, candidate, need.path, need.depth, need, stockOnly);
                         continue;
                     }
                     if (!canFork(state, branches.size())) break;
-                    branches.add(s -> expandRecipe(s, candidate, need.path, need.depth, need));
+                    branches.add(s -> expandRecipe(s, candidate, need.path, need.depth, need, stockOnly));
                 }
                 if ((partialMode && existing.isEmpty()) || preferred == null) {
                     var rejected = preferred == null && (permissionBlocked || state.ledger.hasProtected(need.ingredient))
@@ -663,15 +682,18 @@ public final class CraftSearch {
     }
 
     private void expandRecipe(State state, Entry recipe, String path, int depth, Need parent) {
+        expandRecipe(state, recipe, path, depth, parent, false);
+    }
+
+    private void expandRecipe(State state, Entry recipe, String path, int depth, Need parent, boolean stockOnly) {
         int id = state.nextGrid++;
-        Grid grid = new Grid(recipe);
+        Grid grid = new Grid(recipe, stockOnly, state.active.add(recipe.id()));
         grid.parent = parent;
         grid.before = state.ledger.copy();
         grid.startSteps = state.steps.size();
         grid.startMissing = state.missing.size();
         grid.startBindings = state.bindings;
         state.grids.put(id, grid);
-        state.active.add(recipe.id());
         if (parent != null) state.tasks.addFirst(new Supply(parent, id));
         state.tasks.addFirst(new Finish(recipe, id, path, parent == null));
         var requirements = new ArrayList<>(recipe.requirements());
@@ -680,7 +702,7 @@ public final class CraftSearch {
         // unrelated intermediate producers. This changes only visit order;
         // it is not a quantity/presence proof (remainders may supply a need).
         var producerless = new HashSet<Integer>();
-        if (phase == Phase.FULL) for (var r : requirements) {
+        if (phase == Phase.FULL && !stockOnly) for (var r : requirements) {
             if (recipes.producing(r.ingredient()).isEmpty() && !recipes.hasUnsupportedProducer(r.ingredient())
                     && !recipes.mayReturn(r.ingredient()))
                 producerless.add(r.slot());
@@ -698,6 +720,85 @@ public final class CraftSearch {
         state.ledger.take(taken);
         state.grids.get(need.grid).taken[need.slot] = taken;
         state.bindings++;
+    }
+
+    /** 合并相同原料组的数量。重叠的组仍须由同一账本逐槽绑定，不能把各组的可用数量相加。
+     * Count identical ingredient groups together. Overlapping groups still have to bind against one ledger. */
+    private boolean stockCoversInputGroups(Entry recipe, ResourceLedger ledger) {
+        var counts = new HashMap<Ingredient, Integer>();
+        for (var requirement : recipe.requirements()) {
+            var ingredient = requirement.ingredient();
+            int count = counts.merge(ingredient, 1, Integer::sum);
+            if (ledger.availableUpTo(ingredient, count) < count) return false;
+        }
+        return true;
+    }
+
+    /** 从当前账本找一条回补投入的依赖路径。探测不扣料，只允许之后由正常搜索核对整批数量。
+     * Look for an input path from current stock. The probe reserves nothing; ordinary search must fund the whole batch. */
+    private boolean canPrepareRepeat(Entry recipe, State state, int depth) {
+        var path = new HashSet<ResourceLocation>();
+        path.add(recipe.id());
+        return canPrepareInputs(recipe, state.ledger, path, depth, new int[]{SearchBudget.MAX_CANDIDATES});
+    }
+
+    private boolean canPrepareInputs(Entry recipe, ResourceLedger ledger, Set<ResourceLocation> path, int depth, int[] remaining) {
+        var counts = new HashMap<Ingredient, Integer>();
+        for (var requirement : recipe.requirements()) {
+            var ingredient = requirement.ingredient();
+            int count = counts.merge(ingredient, 1, Integer::sum);
+            if (ledger.availableUpTo(ingredient, count) == count) continue;
+            if (recipes.hasUnsupportedProducer(ingredient)) {
+                unsupportedRelation = true;
+                budget.truncate();
+            }
+            boolean supplied = false;
+            for (var producer : recipes.producing(ingredient)) {
+                if (producer.furnace() != null || recipes.unavailable(producer) != null || path.contains(producer.id())) continue;
+                if (depth >= SearchBudget.MAX_DEPTH || remaining[0]-- <= 0 || !budget.alive()) {
+                    budget.truncate();
+                    break;
+                }
+                path.add(producer.id());
+                supplied = stockCoversInputGroups(producer, ledger)
+                        || canPrepareInputs(producer, ledger, path, depth + 1, remaining);
+                path.remove(producer.id());
+                if (supplied) break;
+            }
+            if (!supplied) return false;
+        }
+        return true;
+    }
+
+    /** 直接取料会使种子少于再次开工所需的数量时，先尝试一批可用现有库存支付的自产。
+     * 数量预检不证明相交原料组可同时支付，后续仍用同一账本绑定并保留直接取料分支。
+     * Try one stock-funded reproduction before taking a unit that would leave too few seeds to start again.
+     * Count checks do not prove that overlapping groups can be funded together; bind through the same ledger and retain stock use. */
+    private Entry preferredSeededProducer(State state, Need need, ResourceLedger.Taken existing, ResourceLocation pinnedId) {
+        if (need.depth >= SearchBudget.MAX_DEPTH
+                || state.steps.size() + request.batches() - state.completed >= maxPlanSteps) return null;
+        var producers = recipes.seededProducers(existing.stack().getItem());
+        if (producers.isEmpty()) return null;
+        // 首选自产也必须为直接取料留一个分支，并给新网格及其账本前像留空间。
+        // A reproduction preference must leave room for direct stock use and the new grid's preimage.
+        if (frontier.size() + 2 > SearchBudget.MAX_FRONTIER
+                || frontierBytes + memoBytes + 2 * (state.retainedBytes() + state.ledger.retainedBytes() + 4096L)
+                        > MAX_RETAINED_BYTES) return null;
+        int considered = 0;
+        for (var producer : producers) {
+            if (++considered > SearchBudget.MAX_CANDIDATES || !budget.alive()) break;
+            var copy = producer.recipe();
+            if (pinnedId != null && !pinnedId.equals(copy.id()) || state.active.contains(copy.id())
+                    || recipes.unavailable(copy) != null || !ItemStack.isSameItemSameComponents(existing.stack(), copy.output())) continue;
+            int seeds = producer.seedCount();
+            // 只为当前唯一可用的材料变体保种；仍有其他可用物品时，沿用常规材料选择。
+            // Preserve a seed only for the sole available input variant; ordinary substitution keeps its existing priority.
+            if (state.ledger.availableUpTo(need.ingredient, seeds + 1) != seeds
+                    || state.ledger.availableUpTo(producer.seed(), seeds) != seeds) continue;
+            if (producer.inputs().stream().allMatch(input ->
+                    state.ledger.availableUpTo(input.ingredient(), input.count()) == input.count())) return copy;
+        }
+        return null;
     }
 
     /** 每种炉型在同一条路线内共用余火，燃料从材料账本实际预留。
@@ -911,6 +1012,8 @@ public final class CraftSearch {
 
     private static final class Grid {
         final Entry recipe;
+        final boolean stockOnly;
+        final boolean ownsActive;
         final ResourceLedger.Taken[] taken;
         final List<ResourceLedger.Taken> fuels = new ArrayList<>();
         boolean missing;
@@ -919,12 +1022,14 @@ public final class CraftSearch {
         int startSteps;
         int startMissing;
         int startBindings;
-        Grid(Entry recipe) {
+        Grid(Entry recipe, boolean stockOnly, boolean ownsActive) {
             this.recipe = recipe;
+            this.stockOnly = stockOnly;
+            this.ownsActive = ownsActive;
             taken = new ResourceLedger.Taken[recipe.inputSlots()];
         }
         Grid copy() {
-            Grid copy = new Grid(recipe);
+            Grid copy = new Grid(recipe, stockOnly, ownsActive);
             System.arraycopy(taken, 0, copy.taken, 0, taken.length);
             copy.fuels.addAll(fuels);
             copy.missing = missing;
@@ -939,7 +1044,7 @@ public final class CraftSearch {
             return java.util.Arrays.stream(taken).map(t -> t == null ? ItemStack.EMPTY : t.stack().copy()).toList();
         }
         Object identity() {
-            return List.of(missing, java.util.Arrays.stream(taken).map(t -> t == null ? List.of()
+            return List.of(stockOnly, ownsActive, missing, java.util.Arrays.stream(taken).map(t -> t == null ? List.of()
                     : List.of(t.source(), t.lot(), ResourceLedger.Key.of(t.stack()))).toList(), fuels);
         }
     }

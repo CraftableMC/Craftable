@@ -3,6 +3,7 @@ package org.craftablemc.craftable.recipe;
 import java.util.List;
 import java.util.Set;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
 import org.craftablemc.craftable.api.CraftingResultCode;
@@ -150,6 +151,39 @@ public final class PlanningInput {
     }
     public boolean allowDirectPreparation(CraftingRecipes.Entry entry) {
         return entry != null && directPreparation.allowsWithoutConfirmation(entry.id());
+    }
+
+    public List<SeededProducer> seededProducers(Item item) {
+        var producers = index.seededProducers.get(item);
+        return producers == null ? List.of() : java.util.Collections.unmodifiableList(producers);
+    }
+
+    public record InputCount(Ingredient ingredient, int count) {}
+    public record SeededProducer(CraftingRecipes.Entry recipe, Ingredient seed, int seedCount, List<InputCount> inputs) {}
+
+    /** 每代只识别已支持的即时定值配方。固定种子必须与主产物精确相同；标签辅料在实际搜索中联合绑定。
+     * Classify supported instant value recipes per generation. Mandatory seeds match the primary output exactly;
+     * the search still has to fund all side inputs together, including tag alternatives. */
+    static SeededProducer seededProducer(CraftingRecipes.Entry entry) {
+        var output = entry.output();
+        if (entry.furnace() != null || output.getCount() < 2 || CraftingRecipes.protectedStack(output)) return null;
+        Ingredient seed = null;
+        int seedCount = 0;
+        for (var requirement : entry.requirements()) {
+            var options = requirement.ingredient().getItems();
+            if (options.length == 1 && ItemStack.isSameItemSameComponents(options[0], output)) {
+                seed = requirement.ingredient();
+                seedCount++;
+            }
+        }
+        if (seedCount == 0 || output.getCount() <= seedCount) return null;
+        var grouped = new java.util.LinkedHashMap<List<String>, InputCount>();
+        for (var requirement : entry.requirements()) {
+            var ingredient = requirement.ingredient();
+            grouped.merge(CraftingRecipes.key(ingredient), new InputCount(ingredient, 1),
+                    (previous, next) -> new InputCount(previous.ingredient(), previous.count() + next.count()));
+        }
+        return new SeededProducer(entry, seed, seedCount, List.copyOf(grouped.values()));
     }
 
     /** 普通单件产出且无返还物时，若已经需要一件当前需求接受的原料，直接使用该原料就能满足需求。

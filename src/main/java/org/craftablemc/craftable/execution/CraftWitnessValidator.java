@@ -5,7 +5,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import org.craftablemc.craftable.planner.CraftPlan;
 import org.craftablemc.craftable.planner.CraftRequest;
@@ -139,37 +138,10 @@ final class CraftWitnessValidator {
      * Final batch-surplus accounting, never a substitute for source/recipe/provenance/ancestor validation above.
      */
     private static void validateIntermediateOutputs(List<CraftPlan.Step> steps, int[] usedOutputs, SearchBudget budget) {
-        var groupsByItem = new HashMap<Item, List<OutputGroup>>();
-        for (int i = 0; i < steps.size(); i++) {
-            var step = steps.get(i);
-            require(budget.alive());
-            if (step.path().equals("0")) continue;
-            var output = step.output();
-            var groups = groupsByItem.get(output.getItem());
-            if (groups == null) {
-                groups = new ArrayList<>();
-                groupsByItem.put(output.getItem(), groups);
-            }
-            OutputGroup group = null;
-            for (var candidate : groups) {
-                require(budget.alive());
-                if (ItemStack.isSameItemSameComponents(candidate.output, output)) { group = candidate; break; }
-            }
-            if (group == null) { group = new OutputGroup(output); groups.add(group); }
-            group.spare = Math.addExact(group.spare, output.getCount() - usedOutputs[i]);
-            group.minimum = Math.min(group.minimum, output.getCount());
-        }
-        for (var groups : groupsByItem.values()) for (var group : groups)
-            require(group.spare < group.minimum && budget.alive());
+        require(CraftPlan.Witness.intermediateOutputsFit(steps, usedOutputs, budget::alive));
     }
 
     private static void require(boolean valid) {
         if (!valid) throw new IllegalArgumentException("Invalid or expired crafting witness");
-    }
-
-    private static final class OutputGroup {
-        final ItemStack output;
-        int spare, minimum = Integer.MAX_VALUE;
-        OutputGroup(ItemStack output) { this.output = output; }
     }
 }

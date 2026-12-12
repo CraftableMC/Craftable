@@ -1,7 +1,12 @@
 package org.craftablemc.craftable.planner;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.RecipeHolder;
 
@@ -69,14 +74,22 @@ public record CraftPlan(ResourceLocation target, int requestedBatches, int compl
         public static Witness from(CraftPlan plan, org.craftablemc.craftable.environment.BrowsingSnapshot snapshot) {
             if (plan.partial() || plan.steps().size() > snapshot.maxPlanSteps())
                 throw new IllegalArgumentException("Partial or step-limited witness");
+            if (repeatsAncestorRecipe(plan.steps()))
+                throw new IllegalArgumentException("Repeated recipes need server-side planning");
             var ledger = new ResourceLedger(snapshot.sources());
-            var steps = new java.util.ArrayList<WitnessStep>();
+            var steps = new ArrayList<WitnessStep>();
+            int[] usedOutputs = new int[plan.steps().size()];
             for (var step : plan.steps()) {
-                var refs = new java.util.ArrayList<java.util.UUID>();
+                var refs = new ArrayList<java.util.UUID>();
                 var inputs = step.inputs();
                 for (int slot = 0; slot < inputs.size(); slot++) {
-                    String ref = inputs.get(slot).isEmpty() ? null
-                            : ledger.consume(inputs.get(slot), step.inputOrigins().get(slot), null).reference();
+                    String ref = null;
+                    if (!inputs.get(slot).isEmpty()) {
+                        int origin = step.inputOrigins().get(slot);
+                        var binding = ledger.consume(inputs.get(slot), origin, null);
+                        ref = binding.reference();
+                        if (origin >= 0 && !binding.remainder()) usedOutputs[origin]++;
+                    }
                     refs.add(ref == null ? new java.util.UUID(0, 0) : java.util.UUID.fromString(ref));
                 }
                 int origin = steps.size();
@@ -84,7 +97,68 @@ public record CraftPlan(ResourceLocation target, int requestedBatches, int compl
                 for (var remainder : step.remainders()) ledger.produce(remainder, false, true, step.path(), origin);
                 steps.add(new WitnessStep(step.recipe().id(), step.path(), inputs, step.inputOrigins(), refs));
             }
+            if (!intermediateOutputsFit(plan.steps(), usedOutputs, () -> true))
+                throw new IllegalArgumentException("Plan needs server-side planning");
             return new Witness(snapshot.session(), snapshot.recipes(), snapshot.resources(), steps);
+        }
+
+        /** 当前见证没有表达重入步骤的库存前置条件；此类计划交回服务端搜索。
+         * The current witness format lacks the stock-only re-entry condition; request server planning for these routes. */
+        private static boolean repeatsAncestorRecipe(List<Step> steps) {
+            var paths = new HashMap<ResourceLocation, HashSet<String>>();
+            for (var step : steps)
+                paths.computeIfAbsent(step.recipe().id(), id -> new HashSet<>()).add(step.path());
+            for (var step : steps) {
+                var sameRecipe = paths.get(step.recipe().id());
+                if (sameRecipe.size() == 1) continue;
+                String path = step.path();
+                for (int i = path.lastIndexOf('.'); i >= 0; i = path.lastIndexOf('.', i - 1)) {
+                    if (sameRecipe.contains(path.substring(0, i))) return true;
+                }
+            }
+            return false;
+        }
+
+        /** 同一精确产物的中间批次余量必须小于该产物的最小批量。导出与权威重放共用此检查。
+         * For each exact intermediate output, pooled surplus must be smaller than its smallest batch.
+         * Export and authoritative replay share this check. */
+        public static boolean intermediateOutputsFit(List<Step> steps, int[] usedOutputs, BooleanSupplier alive) {
+            var groupsByItem = new HashMap<Item, List<OutputGroup>>();
+            for (int i = 0; i < steps.size(); i++) {
+                var step = steps.get(i);
+                if (!alive.getAsBoolean()) return false;
+                if (step.path().equals("0")) continue;
+                var output = step.output();
+                var groups = groupsByItem.computeIfAbsent(output.getItem(), item -> new ArrayList<>());
+                OutputGroup group = null;
+                for (var candidate : groups) {
+                    if (!alive.getAsBoolean()) return false;
+                    if (ItemStack.isSameItemSameComponents(candidate.output, output)) {
+                        group = candidate;
+                        break;
+                    }
+                }
+                if (group == null) {
+                    group = new OutputGroup(output);
+                    groups.add(group);
+                }
+                group.spare = Math.addExact(group.spare, output.getCount() - usedOutputs[i]);
+                group.minimum = Math.min(group.minimum, output.getCount());
+            }
+            for (var groups : groupsByItem.values()) {
+                for (var group : groups) {
+                    if (group.spare >= group.minimum || !alive.getAsBoolean()) return false;
+                }
+            }
+            return true;
+        }
+
+        private static final class OutputGroup {
+            final ItemStack output;
+            int spare;
+            int minimum = Integer.MAX_VALUE;
+
+            OutputGroup(ItemStack output) { this.output = output; }
         }
     }
 

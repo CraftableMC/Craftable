@@ -391,6 +391,7 @@ public final class CraftingRecipes {
         final Object identity;
         final Map<ResourceLocation, Entry> byId = new HashMap<>();
         final Map<Item, List<Entry>> byOutput = new HashMap<>();
+        final Map<Item, List<PlanningInput.SeededProducer>> seededProducers = new HashMap<>();
         // 仅在 Builder 完成后发布；未完成索引绝不经 PlanningInput 或服务端世代表泄漏。
         // Published only when Builder finishes. An incomplete Index never
         // escapes through PlanningInput or the server's generation map.
@@ -598,7 +599,12 @@ public final class CraftingRecipes {
                     if (publishing.hasNext()) {
                         var entry = publishing.next();
                         ordered.add(entry);
-                        if (index.valueRecipes.contains(entry.id())) values.add(entry);
+                        if (index.valueRecipes.contains(entry.id())) {
+                            values.add(entry);
+                            var producer = PlanningInput.seededProducer(entry);
+                            if (producer != null)
+                                index.seededProducers.computeIfAbsent(entry.output.getItem(), ignored -> new ArrayList<>()).add(producer);
+                        }
                         fingerprintEntry(entry);
                         continue;
                     }

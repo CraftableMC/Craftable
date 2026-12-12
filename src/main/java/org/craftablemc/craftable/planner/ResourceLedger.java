@@ -85,7 +85,7 @@ public final class ResourceLedger {
             if (count == cap) return cap;
         }
         for (int slot = 0; slot < available.length; slot++) {
-            if (available[slot] > 0 && ingredient.test(sources.get(slot).stack))
+            if (available[slot] > 0 && CraftingRecipes.matchesInput(ingredient, sources.get(slot).stack))
                 count += Math.min(cap - count, available[slot]);
             if (count == cap) return cap;
         }
