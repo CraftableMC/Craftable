@@ -2,11 +2,11 @@
 
 [简体中文](user-guide.zh-CN.md) · [Documentation](README.md) · [Mod overview](../README.md)
 
-Craftable uses materials available around you to prepare intermediate items recursively and finish ordinary vanilla crafting recipes. It builds on the vanilla Recipe Book without adding a storage network, new blocks, or a technology tree. The in-game feature is called **Recipe Book**; the name in the mod list is **Craftable**.
+Craftable uses materials from your inventory and nearby containers. If you're missing an ingredient it can make along the way, it'll do that too. It works right in Minecraft's Recipe Book without adding a storage network, new blocks, or a tech tree. Look for **Recipe Book** in the game and **Craftable** in the mod list.
 
 ## Installation and compatibility
 
-The available build is for **Minecraft 1.21.1 with NeoForge**, running on Java 21. Fabric and other versions are in the works.
+The current build is for **Minecraft 1.21.1 with NeoForge** and requires Java 21.
 
 Put the matching JAR in your game instance's `mods` folder and restart. For multiplayer, the server and clients need the same build. Remember to back up worlds and configuration before upgrading. If you'd like to build it yourself, have a look at the [Developer Guide](developer-guide.en.md).
 
@@ -22,7 +22,7 @@ Hover over the recipe you want to make:
 | Press C | Try one complete batch. For example, if a recipe makes four planks at once, you get all four. |
 | Double-press C on the same recipe when materials are missing | Request partial preparation. The first press still tries a full craft, and you need to release the key between presses. One failed press or holding the key won't automatically use up some of the materials. |
 | Shift+C | Open the item chain. Click the target or an intermediate item to choose a recipe, or adjust the final material and quantities/MAX. Click Craft when you're ready to make it. |
-| Left-click | If you've learned the crafting recipe and it fits the current grid, fill it with carried materials or show a ghost pattern. Cooking recipes, unlearned recipes, and recipes that need a larger grid open details. Press C to use materials from nearby containers. |
+| Left-click | If you've learned the crafting recipe and it fits the current grid, fill it with carried materials or show a ghost pattern. Other recipes open the detail view. Press C to use materials from nearby containers. |
 
 The default crafting key is C, and you can change it in vanilla Controls. Shift follows the rebound key. The crafting key won't steal chat or search input.
 
@@ -67,15 +67,17 @@ You can also search for “Iron Ingot” in the inventory Recipe Book. Different
 
 Lit, empty campfires and soul campfires can cook food using just the raw ingredients. With instant processing off, relight an extinguished campfire to resume cooking.
 
-The world's **Instant processing** setting is on by default. If you turn it off, Craftable takes the inputs as soon as you submit. Processing follows the workstation and keeps going after you close the inventory or crafting table. Hover over the crafting arrow or the progress bar to see how long is left, why it paused, or whether the items are ready.
+The world's **Instant processing** setting is on by default. With it off, the server takes the ingredients and fuel when it accepts the job. Processing follows the workstation and keeps going after you close the inventory or crafting table. Hover over the crafting arrow or the progress bar to see how long is left, why it paused, or whether the items are ready.
 
-Processing pauses if the chunk stops ticking or you're using the workstation by hand. Once the items are ready, they go into your main inventory as soon as everything fits. If the workstation is broken before the job finishes, Craftable returns the inputs it took.
+Processing pauses if the chunk stops ticking or you're using the workstation by hand. When the job finishes, the output and leftovers have to fit in your main inventory together. If they don't, the whole job stays “Ready to collect”. Craftable tries again automatically once you make room. Even if you've allowed leftovers to drop, they stay with the job.
+
+If the workstation breaks before the job finishes, you get the ingredients and fuel back in your main inventory. The whole refund waits until it fits, too. If it breaks after the job finishes, you still get the output and leftovers.
 
 Wet sponges dry normally by default. To collect water as well, select **Dry sponge and collect water** from the sponge node in details. Use an empty bucket and fuel, or let one lava bucket supply the heat and collect the water.
 
 ## Stonecutting, smithing and brewing
 
-Place the relevant workstation nearby and search the Recipe Book for stonecutting results, netherite gear or potions. Stonecutting and vanilla netherite upgrades complete instantly. Use the vanilla smithing table to apply trims or upgrade damaged, enchanted or renamed gear.
+Place the relevant workstation nearby and search the Recipe Book for stonecutting results, netherite gear or potions. Stonecutting and vanilla netherite upgrades take no time on their own. If the chain also needs time at a furnace, you get everything together when the job finishes. Use the vanilla smithing table to apply trims or upgrade damaged, enchanted or renamed gear.
 
 Brewing needs an idle stand. Craftable plans one bottle per step, with one reagent each time. One blaze powder pays for up to 20 steps in the same plan. Brewing follows the instant processing setting.
 
@@ -100,8 +102,6 @@ Some things are still in development. Others, like result slots and equipment, a
 - Dropped items and entity inventories.
 - Villager trading, entity interactions such as shearing or milking, and world interactions. For example, some mods turn one item into another when you put it in water. That sort of special processing can't plug in directly yet either.
 
-The whitelist controls which supported recipes can skip confirmation.
-
 ## Quantity, space, and partial preparation
 
 Simply put, the **root recipe** is the recipe for the thing you want at the end of the chain.
@@ -110,11 +110,9 @@ Quantity means how many times to run that recipe, which isn't always the number 
 The default limit is 64 root executions per request, adjustable to 1–64 in world rules.
 The whole chain also counts actual root and intermediate recipe executions separately: 128 by default, adjustable to 1–256.
 
-MAX only shows an exact maximum once it's been worked out.
-“At least” means we know you can make that many, and there may be more.
-Raising the step limit doesn't add calculation time, memory, or transfer room, so complicated recipes can still have an unresolved maximum.
+**Maximum (MAX)** tells you how many times you can complete the selected recipe. “At least” means you can make that many and possibly more. Raising the step limit doesn't give Craftable more time, memory, or room to send data, so it may still be unable to find the exact maximum for a complicated recipe.
 
-The output has to fit in your main inventory. Leftovers need to fit by default too; only when the world allows it and your personal settings don't forbid it can overflowing leftovers be dropped.
+For instant crafting, Craftable counts the space freed up by the ingredients you use. The output has to fit in your main inventory, and by default the leftovers do too. Only the leftovers that don't fit can drop on the ground, and only if both the world rules and your settings allow it.
 
 Partial preparation makes the fewest complete batches needed and allowed for the current target. It won't turn every last log into sticks while it's at it.
 For example, a diamond pickaxe needs two sticks and you've only got one log. When allowed, preparation makes four planks, uses two of them to make four sticks, and leaves the rest of the planks alone. Space limits still apply.

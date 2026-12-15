@@ -61,29 +61,30 @@ Hover a recipe in the Recipe Book, then use the default controls:
 | **When materials are insufficient, press and release C twice on the same target** | Explicitly request partial preparation; the first press attempts a full craft. |
 | **Shift+C** | Inspect the chain, choose recipes and a craft count, then confirm. |
 
-In the recipe chain view, **Maximum (MAX)** shows the highest number of complete
-crafts found with the materials and inventory space available.
+In the recipe chain, **Maximum (MAX)** tells you how many times you can complete
+the selected recipe under current conditions. If you see “At least”, you may
+be able to craft more.
 
-Normal left-click recipe placement still uses carried materials; use **C** for
-nearby-container crafting. Key bindings can be changed in Minecraft's controls.
+Left-clicking to fill the grid still uses items you're carrying. Press **C** to
+use materials from nearby containers. You can rebind the key in Minecraft's controls.
 
 Open **Options → Accessibility Settings → Recipe Book** for personal settings and
-world rules. Minecraft's mod list still calls the mod **Craftable**; its in-game
-settings use **Recipe Book** terminology. Read the [user guide](docs/user-guide.en.md)
-for whitelist modes, capacity, settings, and troubleshooting.
+world rules. Look for **Craftable** in the mod list.
 
 ## Current limits
 
-Craftable is in development. Its recipe chains support ordinary crafting and
-vanilla furnace, blast furnace and smoker recipes. Undo and third-party
-machines are outside the current scope.
-Dropped items, entity inventories, and the contents of carried shulker boxes or
-bundles are not crafting inputs. Creative and Spectator modes do not enable its
-crafting capability.
+Craftable is still in development. A chain can include ordinary crafting,
+furnace, blast furnace and smoker recipes, campfire cooking, stonecutting,
+netherite upgrades, and brewing one bottle at a time. The
+[user guide](docs/user-guide.en.md) covers recipe limits, inventory space,
+whitelist settings, and troubleshooting.
 
-Unknown or unfinished planning is not permission to craft. MAX may be a proven
-lower bound rather than an exact maximum; more materials do not bypass inventory
-space, permissions, or computation limits.
+You can't use dropped items, entity inventories, or the contents of carried
+shulker boxes and bundles yet. Undo and third-party machine support are planned.
+Craftable's crafting features are disabled in Creative and Spectator modes.
+
+Materials and inventory space can change after you preview a recipe. When you
+craft, the server checks materials, space, permissions, and planning limits again.
 
 ## Guides and license
 

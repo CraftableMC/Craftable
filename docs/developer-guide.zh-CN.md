@@ -42,7 +42,7 @@ IDE 中以 Gradle 项目导入仓库，并使用 Java 21。
 | 配方知识 | [CraftingRecipes](../src/main/java/org/craftablemc/craftable/recipe/CraftingRecipes.java) | 两端各自拥有单代静态目录，仅服务端持久化静态关系；异步知识 I/O 只接收不可变快照，并拒绝旧代写回 |
 | 同核规划 | [CraftSearch](../src/main/java/org/craftablemc/craftable/planner/CraftSearch.java)、[ResourceLedger](../src/main/java/org/craftablemc/craftable/planner/ResourceLedger.java) | 在冻结输入上计算，守恒输入与产物；核心不引用客户端类 |
 | 客户端计算与显示 | [ClientBrowsePlanner](../src/main/java/org/craftablemc/craftable/client/recipebook/ClientBrowsePlanner.java)、[ClientRecipeStatusStore](../src/main/java/org/craftablemc/craftable/client/recipebook/ClientRecipeStatusStore.java) | 客户端线程拥有任务、累计额度及动态结果；缓存和图投影不是执行授权 |
-| 权威审阅与提交 | [CraftingService](../src/main/java/org/craftablemc/craftable/execution/CraftingService.java)、[CraftWitnessValidator](../src/main/java/org/craftablemc/craftable/execution/CraftWitnessValidator.java)、[CraftingTransaction](../src/main/java/org/craftablemc/craftable/execution/CraftingTransaction.java) | 服务端游戏线程新鲜复验，所有实际扣料和交付收敛到唯一事务 |
+| 权威审阅与提交 | [CraftingService](../src/main/java/org/craftablemc/craftable/execution/CraftingService.java)、[CraftWitnessValidator](../src/main/java/org/craftablemc/craftable/execution/CraftWitnessValidator.java)、[CraftingTransaction](../src/main/java/org/craftablemc/craftable/execution/CraftingTransaction.java)、[FurnaceJobs](../src/main/java/org/craftablemc/craftable/execution/FurnaceJobs.java) | 服务端游戏线程在提交前复验。即时制作同步交付，计时加工先扣料建单，随后由订单管理进度和交付 |
 | 短期会话与网络 | [CraftingSessions](../src/main/java/org/craftablemc/craftable/execution/CraftingSessions.java)、[CraftablePayloadHandlers](../src/main/java/org/craftablemc/craftable/network/CraftablePayloadHandlers.java) | 分别拥有序号/令牌/来源绑定和网络交接；世界读写回到服务端游戏线程 |
 | 配置与界面 | [ConfigSettings](../src/main/java/org/craftablemc/craftable/config/ConfigSettings.java)、[CraftableSettingsScreen](../src/main/java/org/craftablemc/craftable/client/CraftableSettingsScreen.java) | 注册 spec 是唯一真值；普通界面只有有界草稿，远端规则只来自当前权威快照 |
 
@@ -58,24 +58,27 @@ IDE 中以 Gradle 项目导入仓库，并使用 Java 21。
 
 ## 3. 修改时必须保留的安全合同
 
-- 客户端只提交意图和只读见证，不能指定世界写入、槽位修改或授权产量。服务端重新检查真实来源、权限、配方、材料新鲜度、余料与联合容量；本地可行结果不能替代这些检查。
-- 完整成功、充分否定和未知必须分开。截断、预算耗尽或客户端的失败声明不能证明缺料，也不能授权部分执行。最大制作数量未证明时只是下界，不是执行上限授权。
+- 客户端只提交意图和只读见证，不能指定世界写入、槽位修改或授权产量。服务端重新检查真实来源、权限、配方、材料新鲜度、余料，并按交付方式核验容量。本地可行结果不能替代这些检查。
+- 区分能做、已证实做不了和暂时无法确定。搜索被截断、预算耗尽或客户端报告失败，都不能证明缺料，也不能据此执行部分合成。还没算出确切上限时，只能把已验证的可行数量作为下界。
 - 普通单次制作不会失败后自动消耗一部分材料。部分制作须有明确意图，并经过服务端规则与个人收紧的交集；完整见证路径不能通过降级或省略字段绕过验证。
 - 审阅令牌是一次性的短期判据，不是材料预留或跨时间可执行计划。审阅时与提交前的复验分别保护不同时间边界，不能为了去重合并掉。
-- 唯一事务同步核对、提取和发布。失败补偿本事务的输入及掉落实体；提交后的通知/统计失败不能让已交付物再次获得退款。不承诺回滚任意第三方钩子的外部副作用。
-- 时间、状态、步骤、字节和内存限制互相独立。提高可表示步数不能扩大计算预算，暂停/续租/取消重开不能重置累计消耗；合作式片额不是抢占式硬实时保证。
+- 即时制作先模拟扣料，按主背包腾出空间后的净交付量核验容量。主产物必须入包，余料默认也要装下。只有世界允许且个人未禁止时，才可丢出溢出的余料。扣料、入包和生成掉落实体在同一事务内完成。
+- 关闭时间压缩且整链含计时步骤时，开工前用空的 36 格主背包做两次独立模拟。一次试装成品和全部余料，另一次试装退料时要返还的全部材料和燃料。任一批装不下就拒绝开工。收料事务扣料并保存订单，不预占背包空间。
+- 完工时按当时的主背包空间重新检查，成品和余料一起交付。若改为退料，则一次退回全部投入。空间不足就保留整单，腾出空间后自动重试。两种交付都不允许掉落。
+- 提交失败时先清理本次生成的掉落实体，再恢复本次提取的材料。交付成功后，通知或统计失败不能触发退款或重复发放。不承诺回滚任意第三方钩子的外部副作用。
+- 时间、状态、步骤、字节和内存限制互相独立。调高步骤上限不会增加计算预算。暂停、续租或取消后重开都不能重置累计消耗。分时执行只能在检查点让出线程，无法中断正在进行的原版调用。
 - 配方书、详情图与材料合并只是显示投影，不得改变真实需求路径、精确组件、来源或消耗。没有明确执行契约的第三方来源、机器或便携内容不自动启用。
 
-这些约束的依据见[规划与执行语义](development/03-planner-semantics.md)、[客户端规划合同](development/14-m4-implementation.md#browsing)及[配置合同](development/04-compatibility-and-config.md)。编号资料包含现行约束与带范围标记的历史，不应统称为过时文档。
+相关约束见[规划与执行语义](development/03-planner-semantics.md)、[客户端规划](development/14-m4-implementation.md#browsing)和[兼容与配置](development/04-compatibility-and-config.md)。
 
 ## 4. 配置、取消与失效
 
-普通页和专业页必须共用已注册配置的定义、默认值、校验与持久化(简单来说，他们必须是同一配置的不同表现形式)。世界部分合成模式和唯一配方 ID 白名单由服务端拥有；个人模式只能收紧，并引用同一张世界名单，不允许复制名单或增加隐式许可。
+普通页和专业页展示的是同一套配置，共用已注册的定义、默认值、校验和保存逻辑。部分合成模式和配方 ID 白名单由服务端管理。个人设置只能收紧世界规则，仍用同一张白名单，不能另加隐式许可。
 
 普通页完成时校验并只保存已改项，取消只放弃其草稿，不撤销专业页已保存的更改。
-世界规则写入必须在实际写点复查当前单人、未开放 LAN 和 SERVER 已加载等上下文；控件变灰不能替代保存、Undo/Redo/Reset 或延迟回调的门禁。专业页保持原生即时注册值与撤销语义。
+每次写入世界规则前，都要确认当前是未开放 LAN 的单人世界，且 SERVER 配置已加载。保存、撤销、重做、重置和延迟回调都要检查，光把控件变灰还不够。专业页沿用原生的即时写入和撤销行为。
 
-远端未同步时不能使用本地 SERVER 值冒充权威规则(听上去像废话,但是决定不允许这么干)。
+还没收到服务器发来的规则时，保留未同步状态，不能用本地 SERVER 配置代替。
 租约与浏览快照须来自同一次捕获的规则值；静态知识与玩家资源、许可和执行令牌分开。
 重载、规则/材料/容量改变、换菜单、断线或换世界时，各状态所有者负责清理自己的派生证据。菜单变化只清派生状态。取消会丢弃旧排队意图与迟到回复，但不追溯撤销已发往服务端的提交。
 
@@ -93,18 +96,16 @@ CI 使用标准 Gradle `build` 生命周期，包含标准单元测试，但不�
 
 ## 6. 贡献与文档维护
 
-- 修改前阅读相关设计依据，保持职责与状态所有者清楚；不为去重合并不同时间边界的安全复验，不为测试方便暴露生产私有入口或建立通用大框架。
-- 保留他人工作树改动。事件订阅、Mixin、网络处理器等框架入口不能仅因搜索不到普通调用就删除。死代码清理要有真实调用链和消费者证据。
-- 规格和现行合同原位更新；计划不预填成功，验收保留真实失败与构建身份，ADR/历史保留当时语境。新能力先落实真实执行契约，不把后续设计写成已实现。
-- 同步维护中英文公开指南；测试命令只改测试索引，详细开发资料的职责和现行/历史分类由[开发资料索引](development/README.md)说明，不得把根 README 重新扩成档案目录。
+- 修改前先看相关设计，弄清哪个模块负责维护这份状态。不同时间点的安全检查各有用途，不能只为了去重就合并。也别为了测试暴露私有入口或引入一整套通用框架。
+- 删除看似没用的代码前，先查清调用链。事件订阅、Mixin 和网络处理器可能由框架直接调用，搜不到普通 Java 调用也可能在用。
+- 现行设计有变化就更新原文。计划和已实现的行为分开写，验收记录保留所测构建和实际遇到的失败。ADR 和历史记录保留当时的语境。
+- 公开指南的中英文一起改。测试命令统一维护在[测试说明](../tests/README.md)里，其他开发资料见[开发资料索引](development/README.md)。
 - 代码、素材和依赖须有适用授权并保留声明。项目使用定制的 [CraftableMC Community License](../LICENSE)（[中文译文](../LICENSE.zh-CN)）。
 
 <a id="code-comments"></a>
 
 ### 代码与测试注释
 
-- 重要注释在同一处用中英文表达同一含义，解释职责、副作用、线程、所有权、预算、取消与失败处理。方法内部的关键说明也适用，不是只给类头加中文；明显代码和普通 getter 不必逐行解释。
+- 重要注释用中英文写在一起，说明职责、副作用、线程与状态归属、预算、取消和失败处理。方法内部的关键步骤也适用。显而易见的代码和普通 getter 不必逐行解释。
 - 测试注释重点解释为什么选这个反例、哪种错误会使它失败，以及使用的输入、时钟或隔离条件不能证明什么。简单输入输出断言不必双写，英文方法名、失败消息及稳定日志标记不为双语化改名。
-- 如果改动仅限注释，以本次开始时的工作树为基线，确认非注释的代码和字面量没有变化，不把此前未提交的行为改动算作本次的一部分。
-
-
+- 只改注释时，确认程序行为没有变化。

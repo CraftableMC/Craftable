@@ -42,7 +42,7 @@ The main entry points are below. Full relationships are documented in the [archi
 | Recipe knowledge | [CraftingRecipes](../src/main/java/org/craftablemc/craftable/recipe/CraftingRecipes.java) | Each side owns its generation of the static catalog, and only the server persists static relations; asynchronous knowledge I/O receives only immutable snapshots and rejects stale-generation writes |
 | Shared planning core | [CraftSearch](../src/main/java/org/craftablemc/craftable/planner/CraftSearch.java), [ResourceLedger](../src/main/java/org/craftablemc/craftable/planner/ResourceLedger.java) | Computes against frozen input and conserves inputs and outputs; the core must not reference client classes |
 | Client computation and presentation | [ClientBrowsePlanner](../src/main/java/org/craftablemc/craftable/client/recipebook/ClientBrowsePlanner.java), [ClientRecipeStatusStore](../src/main/java/org/craftablemc/craftable/client/recipebook/ClientRecipeStatusStore.java) | The client thread owns tasks, accumulated allowances, and dynamic results; caches and graph projections are not execution authorization |
-| Authoritative review and commit | [CraftingService](../src/main/java/org/craftablemc/craftable/execution/CraftingService.java), [CraftWitnessValidator](../src/main/java/org/craftablemc/craftable/execution/CraftWitnessValidator.java), [CraftingTransaction](../src/main/java/org/craftablemc/craftable/execution/CraftingTransaction.java) | The server game thread freshly revalidates; all material extraction and delivery converge on one transaction |
+| Authoritative review and commit | [CraftingService](../src/main/java/org/craftablemc/craftable/execution/CraftingService.java), [CraftWitnessValidator](../src/main/java/org/craftablemc/craftable/execution/CraftWitnessValidator.java), [CraftingTransaction](../src/main/java/org/craftablemc/craftable/execution/CraftingTransaction.java), [FurnaceJobs](../src/main/java/org/craftablemc/craftable/execution/FurnaceJobs.java) | The server game thread revalidates before commit. Instant crafts deliver immediately. Timed jobs take inputs at startup and track progress until delivery |
 | Short-lived sessions and networking | [CraftingSessions](../src/main/java/org/craftablemc/craftable/execution/CraftingSessions.java), [CraftablePayloadHandlers](../src/main/java/org/craftablemc/craftable/network/CraftablePayloadHandlers.java) | Own sequence/token/source bindings and network handoff respectively; world reads and writes return to the server game thread |
 | Configuration and UI | [ConfigSettings](../src/main/java/org/craftablemc/craftable/config/ConfigSettings.java), [CraftableSettingsScreen](../src/main/java/org/craftablemc/craftable/client/CraftableSettingsScreen.java) | Registered specs are the only source of truth; ordinary screens own bounded drafts, and remote rules come only from the current authoritative snapshot |
 
@@ -58,25 +58,28 @@ Development builds do not retain compatibility layers for old Java packages, con
 
 ## 3. Safety contracts to preserve
 
-- Clients submit intent and read-only witnesses, never world writes, slot mutations, or authorized output counts. The server rechecks real sources, permissions, recipes, material freshness, remainders, and combined capacity. Local feasibility cannot replace these checks.
-- Keep complete success, sufficient negative evidence, and unknown separate. Truncation, exhausted budgets, or a client's failure claim cannot prove missing materials or authorize partial execution. An unproven maximum crafting quantity is only a lower bound, not execution authorization.
+- Clients submit intent and read-only witnesses, never world writes, slot mutations, or authorized output counts. The server rechecks real sources, permissions, recipes, material freshness, and remainders. Capacity checks depend on the delivery mode. Local feasibility cannot replace these checks.
+- Distinguish a feasible plan, a proven failure, and an unknown result. A truncated search, an exhausted budget, or a client reporting failure cannot establish a shortage or authorize partial crafting. Until the exact maximum is known, a verified feasible count gives only a lower bound.
 - A normal single craft must not automatically consume partial materials after failure. Partial crafting requires explicit intent and the intersection of world rules with stricter personal choices. Complete-witness requests cannot bypass validation by downgrading or omitting fields.
 - A review token is a single-use, short-lived decision record, not reserved materials or a plan executable across time. Review-time and pre-commit checks protect different time boundaries and must not be merged merely to remove repetition.
-- One transaction synchronously rechecks, extracts, and publishes. Failure compensates its own inputs and dropped entities; notification or statistics failures after commit must not refund already delivered items. Arbitrary external side effects of third-party hooks are not covered by the rollback guarantee.
-- Time, state, step, byte, and memory limits are independent. Raising a representable step limit must not increase computation allowances. Pausing, renewing a lease, or cancelling and reopening must not reset accumulated consumption. Cooperative slices are not preemptive hard-real-time guarantees.
+- For instant crafts, simulate extraction first and check the net delivery against the space left in the main inventory. Primary outputs must fit. Leftovers must also fit unless the world allows drops and the player permits them. Only overflowing leftovers may drop. Extraction, insertion, and spawning those drops share one transaction.
+- With instant processing off, a chain that includes a timed step needs two separate checks before startup. An empty 36-slot main inventory must fit the output and all leftovers together. It must also be able to hold a full refund of the ingredients and fuel on its own. Reject the job if either check fails. The startup transaction takes the inputs and saves the job without reserving inventory space.
+- At completion, recheck the player's current main inventory and deliver the output and leftovers together. A refund returns all inputs in one batch instead. If the batch doesn't fit, keep the whole job pending and retry automatically once there's room. Neither path allows drops.
+- If a commit fails, remove the drops created by that transaction before restoring its inputs. After delivery, notification or statistics failures must never trigger a refund or a second delivery. Rollback cannot cover arbitrary external effects of third-party hooks.
+- Time, state, step, byte, and memory limits are independent. Raising the step limit doesn't increase the computation budget. Pausing, renewing a lease, or cancelling and reopening must not reset accumulated usage. A task can yield at a checkpoint but can't interrupt a vanilla call already in progress.
 - Recipe-book displays, detail graphs, and material grouping are projections only. They must not change real requirement paths, exact components, sources, or consumption. Do not automatically enable third-party sources, machines, or portable contents without explicit execution contracts.
 
-The underlying references are [planning and execution semantics](development/03-planner-semantics.md), the [client-planning contract](development/14-m4-implementation.md#browsing), and the [configuration contract](development/04-compatibility-and-config.md), currently in Chinese. Numbered documents contain both current constraints and scope-labeled history; they are not all obsolete archives.
+See [planning and execution semantics](development/03-planner-semantics.md), [client-side planning](development/14-m4-implementation.md#browsing), and [compatibility and configuration](development/04-compatibility-and-config.md) for details in Chinese.
 
 ## 4. Configuration, cancellation, and invalidation
 
-Ordinary and professional screens must share registered definitions, defaults, validation, and persistence: they are two presentations of the same configuration. The server owns the world partial-crafting mode and its single recipe-ID whitelist. Personal modes can only tighten world rules and refer to that same whitelist; do not copy it or add implicit permissions.
+The ordinary and professional screens show the same configuration. They share registered definitions, defaults, validation, and persistence. The server manages the world's partial crafting mode and recipe ID whitelist. Personal settings can only tighten world rules. They use the same whitelist and cannot grant implicit permissions.
 
 Done on an ordinary screen validates and saves only changed fields. Cancel discards that draft but does not undo changes already saved through the professional screen.
 
-World-rule writes must recheck the actual context at the write boundary, including a local single-player world not opened to LAN and a loaded SERVER spec. Disabled controls are not substitutes for guards on saving, Undo/Redo/Reset, or delayed callbacks. Professional screens retain native immediate registered values and undo semantics.
+Before each write to world rules, check that the player is in a local single-player world closed to LAN and that the SERVER configuration is loaded. Check on save, undo, redo, reset, and delayed callbacks, even when the controls are disabled. The professional screen keeps the native behavior for immediate writes and undo.
 
-Never substitute local SERVER values while remote rules are unsynchronized.
+Until the remote server's rules arrive, treat them as unknown. Never fall back to the local SERVER configuration.
 
 Leases and browse snapshots must come from the same rule capture. Keep static knowledge separate from player resources, permissions, and execution tokens.
 
@@ -96,16 +99,16 @@ For a change, report the groups actually run, their results, and uncovered scope
 
 ## 6. Contributions and documentation maintenance
 
-- Read the relevant design basis before changing code. Keep responsibilities and state owners explicit. Do not merge safety checks across different time boundaries for deduplication, expose private production entry points for tests, or introduce a large generic framework.
-- Preserve other people's working-tree changes. Event subscriptions, Mixins, and network handlers are framework entry points; the absence of an ordinary Java caller does not justify deletion. Dead-code cleanup needs evidence from real call chains and consumers.
-- Update specifications and current contracts in place. Do not prefill plan success. Acceptance records retain real failures and build identities; ADRs and history retain their original context. Establish real execution contracts before adding capabilities, and do not describe future designs as implemented features.
-- Maintain both public guide languages together. Change test commands only in the test index. The [development reference index](development/README.md) classifies detailed material and its current/historical status; do not expand the root README back into an engineering archive index.
+- Read the relevant design notes and identify which module owns the state you're changing. Keep safety checks that run at different points in time separate. Avoid exposing private entry points or introducing a general-purpose framework just for tests.
+- Check how code is invoked before removing it. The framework can call event subscribers, Mixins, and network handlers directly, even when you can't find a regular Java caller.
+- Update the current design in place. Keep plans separate from implemented behavior. Record the build tested and any failures in the acceptance notes. Preserve the original context of ADRs and historical records.
+- Update both language versions of the public guides together. Keep test commands in the [test guide](../tests/README.md). See the [development index](development/README.md) for other engineering notes.
 - Code, assets, and dependencies need applicable permissions and retained notices. This project uses the custom [CraftableMC Community License](../LICENSE) with a [Chinese translation](../LICENSE.zh-CN).
 
 <a id="code-comments"></a>
 
 ### Code and test comments
 
-- Place important Chinese and English comments together with the same meaning. Explain responsibility, side effects, threads, ownership, budgets, cancellation, and failure handling. This applies within methods as well as at the class level; obvious code and ordinary getters do not need line-by-line explanations.
+- Keep important comments in Chinese and English together. Explain responsibilities, side effects, thread and state ownership, budgets, cancellation, and failure handling. This applies to key steps inside methods too. Obvious code and ordinary getters don't need line-by-line explanations.
 - Explain why a test uses its counterexample, what error makes it fail, and what its inputs, clock, or isolation conditions cannot prove. Simple input/output assertions need not be described twice. Do not rename English methods, failure messages, or stable log markers merely for bilingual presentation.
-- For a comment-only change, compare against the working tree as it was at the start. Check that code outside comments, including literals, is unchanged, and do not count pre-existing uncommitted behavior changes as part of this edit.
+- For comment-only changes, check that program behavior stays the same.
