@@ -63,6 +63,8 @@ knowledge 的 warmup 进程必须实际保存有效缓存。restart 启动前核
 | `planner/MissingIdentityGameTests`、`network/BrowseTransferGameTests`、`recipe/KnowledgeGameTests` | 材料身份、实际快照发送与补传、静态关系和缓存边界 |
 | `execution/PlanningTestSupport`、`TransactionTestSupport` | 包内玩家/会话清理、搜索与资源快照辅助，供 GameTest 共用 |
 | `client/InventoryClientSmoke` | inventory 调度；具名场景覆盖连续制作、材料移动、迟到回复，以及 `FurnaceProgressScenario` 的计时加工、三种界面和背包领取 |
+| `client/RecipeChoiceChecks`、`RecipeCardScenario` | 背包组核对浮窗拖动、背包输入隔离、工作站筛选、键鼠翻页和异步更新时的定位。规划组核对中英文提示、产物槽状态、材料备选、产量、单步耗时和燃料换算 |
+| `client/StationTabsScenario` | 背包组用[工作站标签数据包](datapacks/README.md#工作站标签与配方分页)检查同一瓶药水的九种做法、标签滚动与配方翻页、改选酿造后的物品链和数据包恢复 |
 | `client/PlanningClientSmoke` | planning 调度；按具名步骤等待就绪、分派场景、处理超时与清理 |
 | `client/BrowsingScenario`、`BrowseSchedulingProbe`、`DiagnosticLifecycleScenario` | 浏览规则同步、任务公平性/提升、结论与诊断隔离、未知终止 |
 | `client/PlanningReviewScenario`、`LeaseReadinessScenario`、`PersonalPreferenceLifecycleScenario` | 候选与权威审阅、完整/部分确认、租约就绪、个人偏好变化后的意图和令牌失效 |

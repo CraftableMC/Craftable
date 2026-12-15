@@ -68,6 +68,7 @@ Development builds do not retain compatibility layers for old Java packages, con
 - If a commit fails, remove the drops created by that transaction before restoring its inputs. After delivery, notification or statistics failures must never trigger a refund or a second delivery. Rollback cannot cover arbitrary external effects of third-party hooks.
 - Time, state, step, byte, and memory limits are independent. Raising the step limit doesn't increase the computation budget. Pausing, renewing a lease, or cancelling and reopening must not reset accumulated usage. A task can yield at a checkpoint but can't interrupt a vanilla call already in progress.
 - Recipe-book displays, detail graphs, and material grouping are projections only. They must not change real requirement paths, exact components, sources, or consumption. Do not automatically enable third-party sources, machines, or portable contents without explicit execution contracts.
+- The detail overlay intercepts input to the parent menu. The recipe window or canvas that received a press owns the drag until release. Choosing a recipe updates the preview. A probe updates only its row. Closing the window must preview the selected route again without carrying over a probe, an old authorization, or a queued click.
 
 See [planning and execution semantics](development/03-planner-semantics.md), [client-side planning](development/14-m4-implementation.md#browsing), and [compatibility and configuration](development/04-compatibility-and-config.md) for details in Chinese.
 

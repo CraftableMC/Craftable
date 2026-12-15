@@ -27,10 +27,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * Tints, badges and tooltips grant no execution authority; rendering restores vanilla draw color. */
 @Mixin(RecipeButton.class)
 public abstract class RecipeButtonMixin extends AbstractWidget {
-    @Unique private static final ResourceLocation craftable$singleBackground =
-            ResourceLocation.withDefaultNamespace("recipe_book/slot_craftable");
-    @Unique private static final ResourceLocation craftable$manyBackground =
-            ResourceLocation.withDefaultNamespace("recipe_book/slot_many_craftable");
     @Shadow private int currentIndex;
     @Shadow private float time;
     @Shadow private List<net.minecraft.world.item.crafting.RecipeHolder<?>> getOrderedRecipes() { throw new AssertionError(); }
@@ -99,9 +95,7 @@ public abstract class RecipeButtonMixin extends AbstractWidget {
         // Keep vanilla's single/multiple-recipe shape with a neutral base; only the explicit visual state determines its color.
         boolean many = sprite.getPath().equals("recipe_book/slot_many_craftable")
                 || sprite.getPath().equals("recipe_book/slot_many_uncraftable");
-        gui.setColor(visual.red(), visual.green(), visual.blue(), 1F);
-        try { gui.blitSprite(many ? craftable$manyBackground : craftable$singleBackground, x, y, width, height); }
-        finally { gui.setColor(1F, 1F, 1F, 1F); }
+        visual.drawButton(gui, many, x, y, width, height);
     }
 
     @Inject(method = "renderWidget", at = @At("TAIL"))

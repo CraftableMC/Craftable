@@ -34,7 +34,7 @@ class EnvironmentSnapshotTest {
                 42,
                 1,
                 endpoints,
-                workstations);
+                workstations, 0);
         endpoints.clear();
         workstations.clear();
 
@@ -42,6 +42,17 @@ class EnvironmentSnapshotTest {
         assertEquals(1, snapshot.workstations().size());
         assertThrows(UnsupportedOperationException.class, () -> snapshot.endpoints().clear());
         assertThrows(UnsupportedOperationException.class, () -> snapshot.workstations().clear());
+    }
+
+    @Test
+    void idlePeerOverridesInactiveDisplayFlagWithoutExposingOtherCapabilities() {
+        var furnace = WorkstationCapability.FURNACE;
+        var smoker = WorkstationCapability.SMOKER;
+        var snapshot = new EnvironmentSnapshot(Level.OVERWORLD, BlockPos.ZERO,
+                new EnvironmentScanSettings(8, 4, 5, true), 42, 1, List.of(),
+                List.of(new WorkstationEndpoint("idle", furnace, BlockPos.ZERO)), furnace.bit() | smoker.bit());
+        assertEquals(smoker.bit(), snapshot.inactiveStations());
+        assertEquals(furnace.bit(), snapshot.furnaceMask());
     }
 
     @Test
@@ -58,7 +69,7 @@ class EnvironmentSnapshotTest {
                 42,
                 1,
                 List.of(first, second),
-                List.of()));
+                List.of(), 0));
     }
 
     @Test
@@ -75,6 +86,6 @@ class EnvironmentSnapshotTest {
                 42,
                 1,
                 List.of(),
-                List.of(first, second)));
+                List.of(first, second), 0));
     }
 }

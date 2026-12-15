@@ -23,13 +23,28 @@ public record WorkstationEndpoint(
     /** 提交前核对端点还在已加载区块内且可使用；范围和维度仍由本次服务端扫描固定。
      * Recheck the endpoint in a loaded chunk before commit. The current server scan still fixes range and dimension. */
     public boolean isStillAvailable(ServerPlayer player) {
+        return availability(player) == Availability.AVAILABLE;
+    }
+
+    public enum Availability { HIDDEN, INACTIVE, AVAILABLE }
+
+    /** 只有通过同样的实体、距离和锁检查，浏览页才可得知暂不可用的工作站存在。
+     * Even an inactive station may be shown only after the same entity, range and lock checks. */
+    public Availability availability(ServerPlayer player) {
+        if (!accessible(player)) return Availability.HIDDEN;
+        if (capability.timedProcessing() && (!FurnaceWorkstation.ticking(player.serverLevel(), position)
+                || !FurnaceWorkstation.idle(player.serverLevel(), position))) return Availability.INACTIVE;
+        return Availability.AVAILABLE;
+    }
+
+    private boolean accessible(ServerPlayer player) {
         if (position == null) return capability == WorkstationCapability.CRAFTING_2X2;
         var level = player.serverLevel();
         var chunk = FurnaceWorkstation.chunk(level, position);
         if (chunk == null || !level.getWorldBorder().isWithinBounds(position)
                 || !FurnaceWorkstation.matchesBlock(chunk.getBlockState(position), capability)) return false;
         if (!capability.timedProcessing()) return true;
-        if (!FurnaceWorkstation.ticking(level, position) || !FurnaceWorkstation.idle(level, position)) return false;
+        if (FurnaceWorkstation.capability(level, position) != capability) return false;
         if (capability == WorkstationCapability.CAMPFIRE) return player.canInteractWithBlock(position, 4);
         var entity = chunk.getBlockEntities().get(position);
         return entity instanceof BaseContainerBlockEntity container && container.stillValid(player)

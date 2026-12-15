@@ -6,6 +6,7 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
@@ -59,6 +60,23 @@ final class PlanningClientFixture {
         NeoForge.EVENT_BUS.post(press);
         require(press.isCanceled(), "Overlay allowed click-through");
         NeoForge.EVENT_BUS.post(new ScreenEvent.MouseButtonReleased.Pre(parent, x, y, 0));
+    }
+    /** 由实际绘制的格子确定命中位置。被浮窗盖住的格子不能用来偷测窗口切换。
+     * Hit the displayed cell through the menu. A cell hidden by the popup is not a valid target. */
+    static void clickNode(Item item) throws Exception {
+        var graph = (PlanGraphWidget) field(overlay(), "graph");
+        var popup = overlay().choicePage();
+        for (var cell : (java.util.List<?>) field(graph, "cells")) {
+            var stacks = (java.util.List<?>) field(cell, "made");
+            if (stacks.isEmpty()) stacks = (java.util.List<?>) field(cell, "needs");
+            if (stacks.stream().map(ItemStack.class::cast).noneMatch(stack -> stack.is(item))) continue;
+            int x = graph.getX() + (int) field(cell, "x") + (int) field(graph, "panX") + 13;
+            int y = graph.getY() + (int) field(cell, "y") + (int) field(graph, "panY") + 13;
+            require(graph.isMouseOver(x, y) && !(popup.visible && popup.over(x, y)), "Cannot reach graph cell " + item);
+            click(x, y);
+            return;
+        }
+        throw new AssertionError("Missing graph cell " + item);
     }
     static void key(int key, int modifiers) {
         var event = new ScreenEvent.KeyPressed.Pre(Minecraft.getInstance().screen, key, 0, modifiers);

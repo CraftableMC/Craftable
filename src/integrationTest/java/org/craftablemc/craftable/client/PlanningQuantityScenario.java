@@ -18,18 +18,28 @@ import org.craftablemc.craftable.planner.CraftRequest;
  * English: Mixed-material quantity/cost review and cancellation of a real queued MAX; early observation prevents fast replies from hiding in-flight state.
  * The entry invokes observation at HIGHEST and normal ticks at LOWEST. */
 final class PlanningQuantityScenario {
-    private boolean queuedCancellationChecked;
+    private enum CancelStep { ESCAPE, OPEN_CHOOSER, DONE }
+    private CancelStep cancelStep = CancelStep.ESCAPE;
     private long queuedCancellationWitnesses, queuedCancellationFull, queuedCancellationPartial;
     private enum CapacityStep { CONFIGURE, OPEN, WAIT_MENU, REVIEW, SELECT_TWO }
     private CapacityStep capacityStep = CapacityStep.CONFIGURE;
     private volatile boolean capacityConfigured;
 
     void observeQueuedCancellation(Minecraft mc) throws Exception {
-        if (queuedCancellationChecked) return;
+        if (cancelStep == CancelStep.DONE) return;
         var self = overlay();
         if (self == null || draft() == null || draft().view().code() != CraftingResultCode.CREATED
                 || (boolean) field(self, "dirty")) return;
-        self.tick(); // 中文：复用真实去抖、请求身份及本地 MAX 调度器。 English: Uses the real debounce, request identity and local MAX scheduler.
+        // 若派发间隔恰在 HIGHEST 与 NORMAL 之间到期，MAX 可能在 LOWEST 观察前已经结束。
+        // 仅让首个 MAX 提前到达派发时间，仍由真实 tick 创建请求，后续必须实际点按、排队并取消。
+        // A deadline crossed between HIGHEST and NORMAL can let MAX finish before LOWEST sees it.
+        // Advance only the first dispatch deadline. The real tick must issue MAX and the real click must queue and cancel.
+        if (field(self, "pending") == null && field(self, "maximum") == null) {
+            var sentAt = CraftingPlanOverlay.class.getDeclaredField("sentAt");
+            sentAt.setAccessible(true);
+            sentAt.setLong(self, System.nanoTime() - java.util.concurrent.TimeUnit.SECONDS.toNanos(1));
+        }
+        self.tick();
         if (field(self, "pending") != null && field(self, "pending").toString().equals("MAXIMUM"))
             cancelQueuedMaximum(mc);
     }
@@ -179,17 +189,17 @@ final class PlanningQuantityScenario {
         } else if (stage == Stage.QUEUED_ACTION_FIXTURE && configured && age > 30) {
             CraftingPlanOverlay.open(mc.screen, PICK, false);
             return true;
-        } else if (stage == Stage.QUEUED_ACTION_CANCELLATION && !queuedCancellationChecked && draft() != null
+        } else if (stage == Stage.QUEUED_ACTION_CANCELLATION && cancelStep != CancelStep.DONE && draft() != null
                 && draft().view().code() == CraftingResultCode.CREATED
                 && field(overlay(), "pending") != null && field(overlay(), "pending").toString().equals("MAXIMUM")) {
             cancelQueuedMaximum(mc);
         } else if (stage == Stage.QUEUED_ACTION_CANCELLATION && ready()) {
-            require(queuedCancellationChecked, "Real in-flight MAX cancellation was not exercised");
+            require(cancelStep == CancelStep.DONE, "Real in-flight MAX cancellation was not exercised: " + cancelStep);
             require(mc.player.getInventory().countItem(Items.DIAMOND_PICKAXE) == 0, "Canceled queued click still crafted");
             require(executionCounter("witnessValidations") == queuedCancellationWitnesses
                     && executionCounter("activeFullSearches") == queuedCancellationFull
                     && executionCounter("activePartialSearches") == queuedCancellationPartial,
-                    "Canceled queued click reached authoritative preparation after Esc");
+                    "Canceled queued click reached authoritative preparation after Esc or a chooser visit");
             mc.options.guiScale().set(1); mc.resizeDisplay();
             return true;
         }
@@ -199,15 +209,28 @@ final class PlanningQuantityScenario {
     private void cancelQueuedMaximum(Minecraft mc) throws Exception {
         var create = (Button) field(overlay(), "create");
         require(create.active, "Pending MAX disabled the real queued-action button");
-        queuedCancellationWitnesses = executionCounter("witnessValidations");
-        queuedCancellationFull = executionCounter("activeFullSearches");
-        queuedCancellationPartial = executionCounter("activePartialSearches");
+        if (cancelStep == CancelStep.ESCAPE) {
+            queuedCancellationWitnesses = executionCounter("witnessValidations");
+            queuedCancellationFull = executionCounter("activeFullSearches");
+            queuedCancellationPartial = executionCounter("activePartialSearches");
+        }
         click(create.getX() + 5, create.getY() + 5);
         require(Boolean.TRUE.equals(field(overlay(), "queuedAction")), "MAX click was lost instead of queued once");
-        key(256, 0);
-        require(!CraftingPlanOverlay.active(), "Esc did not cancel waiting action");
-        queuedCancellationChecked = true;
-        CraftingPlanOverlay.open(mc.screen, PICK, false);
+        if (cancelStep == CancelStep.ESCAPE) {
+            key(256, 0);
+            require(!CraftingPlanOverlay.active(), "Esc did not cancel waiting action");
+            cancelStep = CancelStep.OPEN_CHOOSER;
+            CraftingPlanOverlay.open(mc.screen, PICK, false);
+        } else {
+            // 仍在同一详情中退出浮窗。若排队动作只随整个详情销毁，下一次 MAX 回复就会替玩家确认。
+            // Dismiss only the popup. A queue tied to the lifetime of the whole overlay would fire on the next MAX reply.
+            clickNode(Items.DIAMOND_PICKAXE);
+            require(overlay().choicePage().visible && !create.active && Boolean.FALSE.equals(field(overlay(), "queuedAction")),
+                    "Opening a recipe chooser retained the queued commit");
+            key(256, 0);
+            require(CraftingPlanOverlay.active() && !overlay().choicePage().visible, "Closing chooser dismissed details");
+            cancelStep = CancelStep.DONE;
+        }
     }
 
     /** 中文：反射只暴露 Object；逐项核对后再读图数据，让类型漂移在观察边界明确失败，而不是压制未经检查的转换。

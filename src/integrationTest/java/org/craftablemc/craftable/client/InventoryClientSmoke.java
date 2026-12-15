@@ -82,6 +82,7 @@ public final class InventoryClientSmoke {
         VERIFY_FEEDBACK_TOAST,
         VERIFY_FURNACE_PROGRESS,
         VERIFY_PROCESSING_STATIONS,
+        VERIFY_STATION_TABS,
         PASSED,
         FAILED
     }
@@ -99,6 +100,7 @@ public final class InventoryClientSmoke {
     private static final FeedbackToastScenario feedbackToast = new FeedbackToastScenario();
     private static final FurnaceProgressScenario furnaceProgress = new FurnaceProgressScenario();
     private static final ProcessingStationScenario processingStations = new ProcessingStationScenario();
+    private static final StationTabsScenario stationTabs = new StationTabsScenario();
     private static boolean wideEffectsRendered, compactEffectsRendered;
     private static int savedScale = -1;
     private static boolean savedPauseOnLostFocus;
@@ -428,6 +430,9 @@ public final class InventoryClientSmoke {
                 advance(Step.VERIFY_PROCESSING_STATIONS);
             } else if (step == Step.VERIFY_PROCESSING_STATIONS) {
                 if (!processingStations.tick(mc)) return;
+                advance(Step.VERIFY_STATION_TABS);
+            } else if (step == Step.VERIFY_STATION_TABS) {
+                if (!stationTabs.tick(mc)) return;
                 Craftable.LOGGER.warn("INVENTORY_SMOKE PASS: inventory layout and sword ghost, chest preview/filter/create, 200 ticks tab/index stress, physical workbench ghost, repeated creative E without requests, mode-switch returns, spectator isolation, explicit survival/adventure reopen, native wide/compact effects and HUD return, failure toast reuse, furnace progress/delivery, and native workstation browsing and brewing");
                 ClientTestRun.pass();
                 step = Step.PASSED;
@@ -438,6 +443,7 @@ public final class InventoryClientSmoke {
             try { lateConfirmation.close(); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             try { furnaceProgress.close(); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             try { processingStations.close(mc); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
+            try { stationTabs.close(mc); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             if (savedScale >= 0) mc.options.guiScale().set(savedScale);
             if (started) mc.options.pauseOnLostFocus = savedPauseOnLostFocus;
             ClientTestRun.fail();
@@ -459,6 +465,7 @@ public final class InventoryClientSmoke {
     @SubscribeEvent public static void frameRendered(RenderFrameEvent.Post event) {
         if (step == Step.VERIFY_FEEDBACK_TOAST && !Minecraft.getInstance().options.hideGui) feedbackToast.rendered();
         if (step == Step.VERIFY_FURNACE_PROGRESS && !Minecraft.getInstance().options.hideGui) furnaceProgress.rendered();
+        if (step == Step.VERIFY_STATION_TABS && !Minecraft.getInstance().options.hideGui) stationTabs.rendered();
     }
     private static void advance(Step next) {
         step = next;

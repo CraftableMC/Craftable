@@ -23,7 +23,6 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.saveddata.SavedData;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -37,6 +36,7 @@ import org.craftablemc.craftable.planner.SearchBudget;
 import org.craftablemc.craftable.recipe.VanillaBrewingRecipe;
 import org.craftablemc.craftable.workstation.FurnaceWorkstation;
 import org.craftablemc.craftable.workstation.WorkstationCapability;
+import org.craftablemc.craftable.workstation.WorkstationEndpoint;
 
 /** 有界的已付款加工订单，不借用原版槽位、燃料和经验账本，不持有跨 tick 的活来源。
  * Bounded paid processing orders with independent slots, fuel and XP accounting and no retained live source handles. */
@@ -101,12 +101,32 @@ public final class FurnaceJobs {
         for (var item : work) {
             if (FurnaceWorkstation.capability(level, item.position()) != item.capability()
                     || !FurnaceWorkstation.ticking(level, item.position()) || !FurnaceWorkstation.idle(level, item.position())) return false;
-            for (var existing : state.jobs.values())
-                if (!existing.refund && existing.elapsed < existing.total
-                        && existing.dimension.equals(level.dimension().location())
-                        && existing.bindings.stream().anyMatch(binding -> binding.position.equals(item.position()))) return false;
+            if (reserved(state, level, item.position())) return false;
         }
         return true;
+    }
+
+    private static boolean reserved(State state, ServerLevel level, BlockPos position) {
+        for (var existing : state.jobs.values())
+            if (!existing.refund && existing.elapsed < existing.total
+                    && existing.dimension.equals(level.dimension().location())
+                    && existing.bindings.stream().anyMatch(binding -> binding.position.equals(position))) return true;
+        return false;
+    }
+
+    /** 计时订单按类型绑定首个可用端点。只查本次扫描已获准的端点，不暴露占用者或位置。
+     * Timed orders bind the first usable endpoint of each type. Check only authorized endpoints and reveal no owner or position. */
+    static int reservedStations(ServerPlayer player, List<WorkstationEndpoint> stations) {
+        var state = state(player.getServer());
+        if (state.jobs.isEmpty()) return 0;
+        int checked = 0, occupied = 0;
+        for (var station : stations) {
+            int bit = station.capability().bit();
+            if (!station.capability().timedProcessing() || (checked & bit) != 0) continue;
+            checked |= bit;
+            if (reserved(state, player.serverLevel(), station.position())) occupied |= bit;
+        }
+        return occupied;
     }
 
     /** 由唯一事务在扣料后调用；false 时未发布订单，调用方仍负责回滚扣料。

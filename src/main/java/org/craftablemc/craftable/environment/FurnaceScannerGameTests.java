@@ -82,8 +82,10 @@ public final class FurnaceScannerGameTests {
             state.putString("Lock", "furnace-key");
             furnace.loadCustomOnly(state, level.registryAccess());
             helper.assertTrue(FurnaceWorkstation.idle(level, pos), "lock fixture was not idle");
-            helper.assertFalse(EnvironmentScanner.scan(player, SCAN, 2).workstations().stream()
+            var locked = EnvironmentScanner.scan(player, SCAN, 2);
+            helper.assertFalse(locked.workstations().stream()
                     .anyMatch(w -> pos.equals(w.position())), "locked furnace granted a workstation");
+            helper.assertValueEqual(locked.inactiveStations(), 0, "locked furnace disclosed through display flags");
             state.remove("Lock");
             furnace.loadCustomOnly(state, level.registryAccess());
             level.setBlock(pos, level.getBlockState(pos).setValue(AbstractFurnaceBlock.LIT, true), 3);
@@ -194,16 +196,22 @@ public final class FurnaceScannerGameTests {
             nativeState.putString("Lock", "brew-key");
             stand.loadCustomOnly(nativeState, level.registryAccess());
             helper.assertFalse(station.isStillAvailable(player), "locked brewing station still available");
-            helper.assertFalse(EnvironmentScanner.scan(player, SCAN, 9).supports(WorkstationCapability.BREWING_STAND),
-                    "locked brewing stand was advertised");
+            var locked = EnvironmentScanner.scan(player, SCAN, 9);
+            helper.assertFalse(locked.supports(WorkstationCapability.BREWING_STAND), "locked brewing stand was advertised");
+            helper.assertValueEqual(locked.inactiveStations(), 0, "locked brewing stand disclosed through display flags");
         } finally { helper.setBlock(POSITION, Blocks.AIR); remove(player); }
         helper.succeed();
     }
 
     private static void assertUnavailable(GameTestHelper helper, ServerPlayer player, BlockPos pos, String cause) {
         helper.assertFalse(FurnaceWorkstation.idle(helper.getLevel(), pos), cause + " counted as idle");
-        helper.assertFalse(EnvironmentScanner.scan(player, SCAN, 3).workstations().stream()
+        // 可访问的工位被占用时，选择页仍可显示它，但规划不得借用这项能力。
+        // A busy, accessible station stays visible to the chooser without granting a planner capability.
+        var snapshot = EnvironmentScanner.scan(player, SCAN, 3);
+        helper.assertFalse(snapshot.workstations().stream()
                 .anyMatch(w -> pos.equals(w.position())), cause + " granted a workstation");
+        var type = FurnaceWorkstation.capability(helper.getLevel(), pos);
+        helper.assertTrue(type != null && snapshot.inactiveStations() == type.bit(), cause + " mistaken for absence");
     }
 
     @SuppressWarnings("removal")

@@ -14,6 +14,7 @@ import org.craftablemc.craftable.api.CraftingResultCode;
 import org.craftablemc.craftable.execution.CraftingService;
 import org.craftablemc.craftable.planner.CraftRequest;
 import org.craftablemc.craftable.planner.PlanView;
+import org.craftablemc.craftable.workstation.WorkstationCapability;
 
 /**
  * 显式详情消息与浏览传输信封；被动配方书包不携带规划图，MAX也不因此触发服务端搜索。
@@ -42,28 +43,26 @@ public final class CraftingDetailPayloads {
     }
 
     /**
-     * 服务端有界浏览视图的有效期与规则副本；header用于内容变化或一次补传，不能代替执行前刷新。
+     * 服务端有界浏览视图的有效期与规则副本。header 用于内容变化或一次补传，不能代替执行前刷新。
+     * unavailableMask 仅供显示，不能增减规划能力。
      * Expiry/rule copy for a bounded server browsing view; headers carry changed content or one re-sync, never replace pre-execution refresh.
+     * unavailableMask is presentation-only and cannot change planning capabilities.
      */
     public record BrowseLease(int menuId, long revision, UUID session, long recipes, long resources,
             long expires, String fingerprint, CraftingWire.SnapshotHeader header,
             org.craftablemc.craftable.config.EnvironmentScanSettings settings, boolean workbench,
-            org.craftablemc.craftable.config.CraftableServerConfig.CraftingRules rules, int furnaceMask) implements CustomPacketPayload {
+            org.craftablemc.craftable.config.CraftableServerConfig.CraftingRules rules, int furnaceMask,
+            int unavailableMask) implements CustomPacketPayload {
         public BrowseLease {
             identity(menuId, revision);
             java.util.Objects.requireNonNull(settings);
             java.util.Objects.requireNonNull(rules);
-            if ((furnaceMask & ~org.craftablemc.craftable.workstation.WorkstationCapability.PROCESSING_MASK) != 0)
+            if ((furnaceMask & ~WorkstationCapability.PROCESSING_MASK) != 0
+                    || (unavailableMask & ~WorkstationCapability.TIMED_MASK) != 0)
                 throw new IllegalArgumentException("Invalid browse furnace capabilities");
             if (recipes < 0 || resources < 0 || fingerprint.length() != 64
                     || header != null && (!header.session().equals(session) || header.recipes() != recipes
                     || header.resources() != resources)) throw new IllegalArgumentException("Invalid browse grant");
-        }
-        public BrowseLease(int menuId, long revision, UUID session, long recipes, long resources,
-                long expires, String fingerprint, CraftingWire.SnapshotHeader header,
-                org.craftablemc.craftable.config.EnvironmentScanSettings settings, boolean workbench,
-                org.craftablemc.craftable.config.CraftableServerConfig.CraftingRules rules) {
-            this(menuId, revision, session, recipes, resources, expires, fingerprint, header, settings, workbench, rules, 0);
         }
         public static final Type<BrowseLease> TYPE = new Type<>(Craftable.id("browse_lease"));
         public static final StreamCodec<RegistryFriendlyByteBuf, BrowseLease> CODEC = CustomPacketPayload.codec(
@@ -71,6 +70,7 @@ public final class CraftingDetailPayloads {
                     b.writeVarInt(p.menuId); b.writeVarLong(p.revision); b.writeUUID(p.session);
                     b.writeVarLong(p.recipes); b.writeVarLong(p.resources); b.writeLong(p.expires); b.writeUtf(p.fingerprint,64);
                     SettingsPayloads.writeScan(b, p.settings); b.writeBoolean(p.workbench); b.writeVarInt(p.furnaceMask);
+                    b.writeVarInt(p.unavailableMask);
                     SettingsPayloads.writeCrafting(b, p.rules);
                     b.writeBoolean(p.header != null);
                     if (p.header != null) { b.writeUUID(p.header.transfer()); b.writeVarInt(p.header.bytes()); b.writeVarInt(p.header.chunks()); b.writeBytes(p.header.digest()); }
@@ -80,11 +80,13 @@ public final class CraftingDetailPayloads {
                     var settings = SettingsPayloads.readScan(b);
                     boolean workbench = b.readBoolean();
                     int furnaceMask = b.readVarInt();
+                    int unavailableMask = b.readVarInt();
                     var rules = SettingsPayloads.readCrafting(b);
                     CraftingWire.SnapshotHeader header = null;
                     if (b.readBoolean()) { UUID transfer = b.readUUID(); int bytes = b.readVarInt(), chunks = b.readVarInt(); byte[] digest = new byte[32]; b.readBytes(digest);
                         header = new CraftingWire.SnapshotHeader(session, transfer, recipes, resources, bytes, chunks, digest); }
-                    return new BrowseLease(menu, revision, session, recipes, resources, expires, fingerprint, header, settings, workbench, rules, furnaceMask);
+                    return new BrowseLease(menu, revision, session, recipes, resources, expires, fingerprint, header,
+                            settings, workbench, rules, furnaceMask, unavailableMask);
                 });
         @Override public Type<BrowseLease> type() { return TYPE; }
     }

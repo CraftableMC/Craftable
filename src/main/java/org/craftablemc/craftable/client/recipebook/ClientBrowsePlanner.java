@@ -3,8 +3,10 @@ package org.craftablemc.craftable.client.recipebook;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import javax.annotation.Nullable;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.crafting.RecipeHolder;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -375,9 +377,43 @@ public final class ClientBrowsePlanner {
     /** 详情仅展示当前菜单已确认可用的工作站；等待新快照或续约时不展示旧状态。
      * Details show confirmed stations for the current menu. Hide stale status while renewing the snapshot or lease. */
     public static int availableWorkstations() {
-        var mc = Minecraft.getInstance();
-        if (mc.player == null || mc.player.containerMenu != menu || mc.getConnection() != connection || !ready()) return 0;
+        if (!hasCurrentEnvironment()) return 0;
         return snapshot.furnaceMask() | (snapshot.workbench() ? WorkstationCapability.CRAFTING_3X3.bit() : 0);
+    }
+
+    private static boolean hasCurrentEnvironment() {
+        var mc = Minecraft.getInstance();
+        return mc.player != null && mc.player.containerMenu == menu && mc.getConnection() == connection && ready();
+    }
+
+    /** 选择页仅过滤明确缺少的环境。暂不可用的工位仍存在，材料、解锁和整链可行性另算。
+     * Only ABSENT is filterable. Inactive stations still exist. Materials, unlocks and chain feasibility are separate. */
+    public enum StationStatus { UNKNOWN, ABSENT, UNAVAILABLE, AVAILABLE }
+
+    public static StationStatus stationStatus(WorkstationCapability station) {
+        if (station == WorkstationCapability.CRAFTING_2X2) return StationStatus.AVAILABLE;
+        if (!hasCurrentEnvironment()) return StationStatus.UNKNOWN;
+        if ((grant.unavailableMask() & station.bit()) != 0) return StationStatus.UNAVAILABLE;
+        boolean present = station == WorkstationCapability.CRAFTING_3X3
+                ? snapshot.workbench() : (snapshot.furnaceMask() & station.bit()) != 0;
+        return present ? StationStatus.AVAILABLE : StationStatus.ABSENT;
+    }
+
+    /** 快照未确定时不能用客户端默认值承诺即时完成。
+     * Until the snapshot is current, a local default cannot promise instant delivery. */
+    @Nullable
+    public static Boolean timeCompression() {
+        return hasCurrentEnvironment() ? snapshot.timeCompression() : null;
+    }
+
+    /** 续租不改变配方的静态计量。换连接、重载或目录不一致时不能沿用旧值。
+     * Lease renewal leaves static costs intact. Don't reuse them after reconnect, reload or a catalog mismatch. */
+    @Nullable
+    public static PlanningInput.FuelSample fuelSample(WorkstationCapability station, @Nullable Item item, long frame) {
+        var mc = Minecraft.getInstance();
+        if (mc.level == null || mc.getConnection() != connection || mc.level.getRecipeManager().getRecipes() != recipeCollection
+                || input != null && grant != null && !input.fingerprint().equals(grant.fingerprint())) return null;
+        return CATALOG.fuelSample(station, item, frame);
     }
 
     /** 中文：从原版按钮组构建有界根卡片，不将其当作递归 OR 需求。

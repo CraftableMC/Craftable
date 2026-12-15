@@ -29,6 +29,7 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import org.craftablemc.craftable.Craftable;
 import org.craftablemc.craftable.workstation.FurnaceWorkstation;
 import org.craftablemc.craftable.workstation.WorkstationCapability;
+import org.craftablemc.craftable.workstation.WorkstationEndpoint;
 
 /** 真实服务端 tick 的持久托管/暂停/重试/退款反例，不代证跨文件崩溃原子性。
  * Real server-tick escrow/pause/retry/refund counterexamples, not cross-file crash-atomicity evidence. */
@@ -203,11 +204,17 @@ public final class FurnaceJobsGameTests {
             var work = List.of(new FurnaceJobs.Work(position, capability, 30));
             helper.assertTrue(FurnaceJobs.start(player, work, paid, List.of(output), List.of(), List.of()), "funded order rejected");
             helper.assertTrue(!FurnaceJobs.canStart(other, work), "reserved station accepted another owner");
+            // 选择页只看本次获准的工位。替换触发退料后，不应把原订单的占用提示留给新工位。
+            // Only authorized stations may be flagged. A replacement must lose the reservation hint once the refund starts.
+            var stations = List.of(new WorkstationEndpoint("fixture", capability, position));
+            helper.assertValueEqual(FurnaceJobs.reservedStations(other, List.of()), 0, "reservation revealed an absent station");
+            helper.assertValueEqual(FurnaceJobs.reservedStations(other, stations), capability.bit(), "reserved station looked idle");
             helper.getLevel().setBlockAndUpdate(position, Blocks.AIR.defaultBlockState());
             helper.getLevel().setBlockAndUpdate(position, replacement);
             helper.runAtTickTime(4, () -> check(player, () -> {
                 helper.assertTrue((boolean) field(job(player), "refund"), "same-position replacement inherited the old order");
                 helper.assertTrue(FurnaceJobs.canStart(other, work), "refund waiting for space kept station reserved");
+                helper.assertValueEqual(FurnaceJobs.reservedStations(other, stations), 0, "replacement appeared reserved");
                 helper.assertValueEqual(player.getInventory().countItem(output.getItem()), 0, "destroyed workstation delivered products");
                 for (int slot = 0; slot < paid.size(); slot++) {
                     helper.assertValueEqual(player.getInventory().countItem(paid.get(slot).getItem()), 0,

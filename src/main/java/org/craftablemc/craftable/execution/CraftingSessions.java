@@ -9,8 +9,10 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import org.craftablemc.craftable.api.CraftingResultCode;
 import org.craftablemc.craftable.config.CraftableServerConfig;
+import org.craftablemc.craftable.environment.BrowsingSnapshot;
 import org.craftablemc.craftable.planner.CraftPlan;
 import org.craftablemc.craftable.planner.CraftRequest;
+import org.craftablemc.craftable.workstation.WorkstationCapability;
 
 /**
  * 服务端主线程拥有的连接级短状态：只保存意图、不可变指纹/判据和浏览值，不保存计划或材料预留。
@@ -29,19 +31,31 @@ public final class CraftingSessions {
      * 在调用者持有的 admission 内同步扫描并投影浏览值，不自行排队或补充额度。
      * Capture browsing values synchronously within the caller's admission lease; do not schedule or replenish allowance here.
      */
-    public static org.craftablemc.craftable.environment.BrowsingSnapshot refreshBrowsing(ServerPlayer player) {
+    public static BrowsingSnapshot refreshBrowsing(ServerPlayer player) {
+        return captureBrowsing(player).snapshot();
+    }
+
+    /** 租约的展示位与资源快照来自同一次扫描。单纯的占用提示变化不刷新规划预算或授权。
+     * Lease hints share the resource scan. A hint change alone cannot reset planning budgets or grant authority. */
+    public record BrowseCapture(BrowsingSnapshot snapshot, int unavailableMask) {}
+
+    public static BrowseCapture captureBrowsing(ServerPlayer player) {
         if (!CraftingService.validContext(player)) {
             if (player.getServer().isSameThread()) closeBrowsing(player);
             throw new IllegalStateException("Invalid browsing context");
         }
         var world = org.craftablemc.craftable.environment.EnvironmentSnapshotService.fresh(player);
-        return refreshBrowsing(player, world);
+        var snapshot = refreshBrowsing(player, world);
+        int unavailable = world.inactiveStations();
+        if (!snapshot.timeCompression() && (snapshot.furnaceMask() & WorkstationCapability.TIMED_MASK) != 0)
+            unavailable |= FurnaceJobs.reservedStations(player, world.workstations());
+        return new BrowseCapture(snapshot, unavailable);
     }
 
-    static org.craftablemc.craftable.environment.BrowsingSnapshot refreshBrowsing(ServerPlayer player,
+    static BrowsingSnapshot refreshBrowsing(ServerPlayer player,
             org.craftablemc.craftable.environment.EnvironmentSnapshot world) {
         State owner = state(player);
-        boolean workbench = world.supports(org.craftablemc.craftable.workstation.WorkstationCapability.CRAFTING_3X3)
+        boolean workbench = world.supports(WorkstationCapability.CRAFTING_3X3)
                 || player.containerMenu instanceof net.minecraft.world.inventory.CraftingMenu;
         var rules = CraftableServerConfig.craftingRules();
         var recipes = new org.craftablemc.craftable.recipe.CraftingRecipes(player, workbench,

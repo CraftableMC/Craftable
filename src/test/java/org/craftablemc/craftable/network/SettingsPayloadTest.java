@@ -33,7 +33,7 @@ class SettingsPayloadTest {
             var lease = new CraftingDetailPayloads.BrowseLease(1, 20, java.util.UUID.randomUUID(), 2, 3, 100,
                     "a".repeat(64), null, response.scan(), true, rules,
                     org.craftablemc.craftable.workstation.WorkstationCapability.FURNACE.bit()
-                            | org.craftablemc.craftable.workstation.WorkstationCapability.SMOKER.bit());
+                            | org.craftablemc.craftable.workstation.WorkstationCapability.SMOKER.bit(), 0);
             CraftingDetailPayloads.BrowseLease.CODEC.encode(buffer, lease);
             assertEquals(lease, CraftingDetailPayloads.BrowseLease.CODEC.decode(buffer));
             assertFalse(buffer.isReadable());

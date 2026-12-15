@@ -29,6 +29,7 @@ final class PlanningReviewScenario {
     private PartialRefresh partialRefresh = PartialRefresh.DISPLAY_PARTIAL;
     private int refreshedPanY;
     private boolean preferenceLifecycleVerified;
+    private boolean returnedFromChoices;
 
     String progress(Stage stage) {
         return switch (stage) {
@@ -61,13 +62,7 @@ final class PlanningReviewScenario {
             shot("graph");
             // 中文：走图命中测试与输入拦截，不用私有选择器调用替代玩家路径。
             // Exercise the graph hit-test and input interception, not a private chooser call.
-            var graph = field(overlay(), "graph");
-            var cells = (List<?>) field(graph, "cells");
-            var cell = cells.stream().filter(c -> {
-                try { return ((List<?>) field(c, "recipes")).contains("minecraft:stick"); }
-                catch (Exception e) { throw new RuntimeException(e); }
-            }).findFirst().orElseThrow();
-            var widget = (net.minecraft.client.gui.components.AbstractWidget) graph;
+            var widget = (PlanGraphWidget) field(overlay(), "graph");
             require(widget.getHeight() >= mc.screen.height * 0.65, "Graph still squeezed by toolbar");
             var create = (Button) field(overlay(), "create");
             var slider = (net.minecraft.client.gui.components.AbstractWidget) field(overlay(), "slider");
@@ -79,38 +74,53 @@ final class PlanningReviewScenario {
             var refresh = (Button) field(overlay(), "refresh");
             require(refresh.getWidth() == 20 && refresh.getY() < create.getY(), "Refresh is still a full-size primary action");
             require(allButtons(overlay()).stream().noneMatch(b -> b.visible && b.getY() < 34), "Old top navigation remains");
-            click(widget.getX() + (int) field(cell, "x") + (int) field(graph, "panX") + 8,
-                    widget.getY() + (int) field(cell, "y") + (int) field(graph, "panY") + 8);
+            clickNode(Items.STICK);
             return true;
-        } else if (stage == Stage.CANDIDATE_NAVIGATION && age == 30) {
+        } else if (stage == Stage.CANDIDATE_NAVIGATION && age == 30 && draft() != null) {
             // 中文：首材料悬停若干真实渲染帧后截图，重现后续槽位纹理覆盖其提示的反例。
             // Hover the first ingredient for several rendered frames before
             // capturing: this reproduces later-slot blits covering its tooltip.
-            int cx = mc.screen.width / 2, cy = Math.max(24, (mc.screen.height - 76) / 2 - 38);
-            var window = mc.getWindow();
-            org.lwjgl.glfw.GLFW.glfwSetCursorPos(window.getWindow(),
-                    (cx - 62.0) * window.getScreenWidth() / mc.screen.width,
-                    (cy + 25.0) * window.getScreenHeight() / mc.screen.height);
+            var page = overlay().choicePage();
+            int index = RecipeChoiceChecks.ids(page).indexOf(ResourceLocation.withDefaultNamespace("stick"));
+            RecipeChoiceChecks.reveal(page, index);
+            var stick = page.diagramBounds(index);
+            RecipeChoiceChecks.point(stick.left() + 18, stick.top() + 19);
         } else if (stage == Stage.CANDIDATE_NAVIGATION && age > 60 && field(overlay(), "pending") == null) {
             require(field(overlay(), "pane").toString().equals("CHOICES"), "Node click missed chooser");
             var states = (java.util.Map<?, ?>) field(overlay(), "candidateStates");
+            var bamboo = ResourceLocation.withDefaultNamespace("stick_from_bamboo_item");
+            if (!states.containsKey(bamboo)) return false;
             require(states.get(ResourceLocation.withDefaultNamespace("stick")) == CraftingResultCode.CREATED, "Usable candidate not verified globally");
-            require(states.get(ResourceLocation.withDefaultNamespace("stick_from_bamboo_item")) != CraftingResultCode.CREATED, "Bamboo candidate falsely available");
+            require(states.get(bamboo) != CraftingResultCode.CREATED, "Bamboo candidate falsely available");
             shot("choices");
-            var next = (Button) field(overlay(), "nextChoice");
-            click(next.getX() + 5, next.getY() + 5);
-            require((int) field(overlay(), "choicePage") == 1, "Next recipe did not change card");
-            shot("bamboo-card");
-            var apply = (Button) field(overlay(), "applyChoice");
-            click(apply.getX() + 5, apply.getY() + 5);
+            RecipeChoiceChecks.point(1, 1);
+            RecipeChoiceChecks.choose(overlay().choicePage(), bamboo);
+            var intent = (CraftRequest) field(overlay(), "intent");
+            require(intent.recipe().equals(PICK) && intent.selections().containsValue(bamboo),
+                    "Clicking an unavailable material did not preserve its identity in the pickaxe route");
             return true;
-        } else if (stage == Stage.UNAVAILABLE_PIN && ready()) {
+        } else if (stage == Stage.UNAVAILABLE_PIN && !returnedFromChoices && age > 15 && draft() != null
+                && !(boolean) field(overlay(), "dirty")) {
             require(org.craftablemc.craftable.network.CraftablePayloadHandlers.detailRequests() == serverDetails,
                     "Passive details/candidates/MAX still searched on server");
             Craftable.LOGGER.warn("LOCAL_DETAILS previews/candidates/MAX serverRequests=0");
             require(draft().view().code() != CraftingResultCode.CREATED, "Unavailable pin silently ignored");
             require(mc.player.getInventory().countItem(Items.STICK) == 0, "Candidate selection crafted materials");
+            var graph = (PlanGraphWidget) field(overlay(), "graph");
+            var chosen = (CraftRequest) field(overlay(), "intent");
+            require(overlay().choicePage().visible && graph.visible && field(graph, "view") == draft().view()
+                            && !((Button) field(overlay(), "create")).active,
+                    "Blocked pin left the previous graph or action available behind the chooser");
             shot("blocked-pin");
+            key(256, 0);
+            require(CraftingPlanOverlay.active() && !overlay().choicePage().visible && chosen.equals(field(overlay(), "intent")),
+                    "First Esc closed the graph or forgot the blocked pin");
+            returnedFromChoices = true;
+        } else if (stage == Stage.UNAVAILABLE_PIN && returnedFromChoices && ready()) {
+            require(draft().view().code() != CraftingResultCode.CREATED
+                            && ((CraftRequest) field(overlay(), "intent")).selections()
+                                    .containsValue(ResourceLocation.withDefaultNamespace("stick_from_bamboo_item")),
+                    "Closing the popup replaced the missing route with the most recent probe");
             key(256, 0);
             require(!CraftingPlanOverlay.active() && mc.player.containerMenu == menu && mc.screen instanceof AmbientInventoryScreen,
                     "Esc closed/replaced the parent menu");

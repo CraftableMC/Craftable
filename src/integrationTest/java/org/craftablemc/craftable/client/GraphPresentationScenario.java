@@ -116,7 +116,7 @@ final class GraphPresentationScenario {
                 && tooltip.contains(amount(6, Items.BUCKET)), "Aggregate remainders lost quantities");
         verifyMissingLeaves();
         verifyAlternativeEvidenceBudget();
-        verifyCandidateTooltips();
+        RecipeCardScenario.verify();
         verifyExplanationBranches();
         verifySharedBatches();
         verifyAlignmentBoundaries();
@@ -281,91 +281,6 @@ final class GraphPresentationScenario {
                 "Optional evidence budget changed displayed demands or review authority");
         catalog.clear();
         System.out.println("ALTERNATIVE_EVIDENCE_BUDGET PASS uniqueOptions=16384 fullKeys=4096 overBudget=conservative repeatedPaths=reused");
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void verifyCandidateTooltips() throws Exception {
-        var field = CraftingPlanOverlay.class.getDeclaredField("current");
-        field.setAccessible(true);
-        var overlay = field.get(null);
-        require(overlay != null, "No live detail overlay for candidate tooltip fixture");
-        var candidate = new PlanView.Candidate(id("golden_pickaxe"), stack(Items.GOLDEN_PICKAXE, 1), 3, null);
-        var labelMethod = CraftingPlanOverlay.class.getDeclaredMethod("candidateLabel", PlanView.Candidate.class);
-        labelMethod.setAccessible(true);
-        String label = ((Component) labelMethod.invoke(overlay, candidate)).getString();
-        require(label.equals(new ItemStack(Items.GOLDEN_PICKAXE).getHoverName().getString() + " ×1"),
-                "Candidate title retained status prefix or recipe suffix");
-        var tooltipMethod = CraftingPlanOverlay.class.getDeclaredMethod("candidateTooltip", PlanView.Candidate.class);
-        tooltipMethod.setAccessible(true);
-        var lines = ((List<Component>) tooltipMethod.invoke(overlay, candidate)).stream().map(Component::getString).toList();
-        require(lines.getFirst().equals(label) && lines.get(1).equals(text("candidate_workbench", Items.CRAFTING_TABLE.getDescription()))
-                && lines.contains(text("recipe_inputs") + " " + amount(3, Items.GOLD_INGOT))
-                && lines.contains(text("recipe_inputs") + " " + amount(2, Items.STICK))
-                && lines.stream().noneMatch(s -> s.contains("\n") || s.contains("minecraft:") || s.contains("golden_pickaxe")),
-                "Golden pickaxe tooltip is not separate, clean rows: " + lines);
-        var inputMethod = CraftingPlanOverlay.class.getDeclaredMethod("candidateInputLines", List.class);
-        inputMethod.setAccessible(true);
-        var named = stack(Items.GOLD_INGOT, 1);
-        named.set(DataComponents.CUSTOM_NAME, Component.literal("Distinct ingredient"));
-        var inputs = List.of(Ingredient.of(Items.GOLD_INGOT), Ingredient.of(Items.GOLD_INGOT), Ingredient.of(named),
-                Ingredient.of(Items.OAK_PLANKS, Items.BIRCH_PLANKS), Ingredient.of(Items.BIRCH_PLANKS, Items.OAK_PLANKS));
-        var rows = ((List<Component>) inputMethod.invoke(null, inputs)).stream().map(Component::getString).toList();
-        require(rows.size() == 3 && rows.getFirst().equals(text("recipe_inputs") + " " + amount(2, Items.GOLD_INGOT))
-                && rows.get(1).contains(named.getHoverName().getString())
-                && rows.get(2).contains(text("input_options", 2, Component.literal(new ItemStack(Items.OAK_PLANKS).getHoverName().getString()
-                        + ", " + new ItemStack(Items.BIRCH_PLANKS).getHoverName().getString()))),
-                "Card merged different components or counted OR alternatives as fixed input: " + rows);
-        var rejected = new PlanView.Candidate(candidate.recipe(), candidate.output(), 3, CraftingResultCode.MISSING_WORKSTATION);
-        require(((List<Component>) tooltipMethod.invoke(overlay, rejected)).getLast().getString().equals(
-                Component.translatable("reason.craftable.missing_workstation").getString()), "Candidate rejection reason is not its own row");
-        var helmet = new PlanView.Candidate(id("turtle_helmet"), stack(Items.TURTLE_HELMET, 1), 3, null);
-        var helmetRows = ((List<Component>) tooltipMethod.invoke(overlay, helmet)).stream().map(Component::getString).toList();
-        require(helmetRows.size() == 3 && helmetRows.get(2).equals(text("recipe_inputs") + " " + amount(5, Items.TURTLE_SCUTE))
-                && helmetRows.stream().noneMatch(s -> s.contains("\n")), "Single-material tooltip retained an LF glyph");
-        var chest = new PlanView.Candidate(id("chest"), stack(Items.CHEST, 1), 3, null);
-        var chestRows = ((List<Component>) tooltipMethod.invoke(overlay, chest)).stream().map(Component::getString).toList();
-        require(chestRows.size() == 3 && chestRows.get(2).contains("8 ×") && chestRows.get(2).contains("…")
-                && chestRows.stream().noneMatch(s -> s.contains("\n")), "Eight identical chest OR slots were not grouped");
-        var a = Ingredient.of(Items.OAK_PLANKS, Items.BIRCH_PLANKS, Items.SPRUCE_PLANKS, Items.JUNGLE_PLANKS);
-        var b = Ingredient.of(Items.OAK_PLANKS, Items.BIRCH_PLANKS, Items.SPRUCE_PLANKS, Items.ACACIA_PLANKS);
-        require(((List<?>) inputMethod.invoke(null, List.of(a, b))).size() == 2,
-                "OR sets sharing only their displayed first three options were merged");
-
-        var level = Minecraft.getInstance().level;
-        var recipes = level.getRecipeManager();
-        var stick = recipes.byKey(id("stick")).orElseThrow().value();
-        var stickPattern = RecipeCardPattern.of(stick, 2);
-        require(stickPattern != null && !stickPattern.shapeless() && stickPattern.gridSize() == 2
-                && stickPattern.ingredient(0, 0).test(stack(Items.OAK_PLANKS, 1))
-                && stickPattern.ingredient(0, 1).test(stack(Items.OAK_PLANKS, 1))
-                && stickPattern.ingredient(1, 0).isEmpty() && stickPattern.ingredient(1, 1).isEmpty(),
-                "Chooser did not preserve the vertical stick pattern in a 2x2 grid");
-        var chestRecipe = recipes.byKey(id("chest")).orElseThrow().value();
-        var chestPattern = RecipeCardPattern.of(chestRecipe, 3);
-        require(chestPattern != null && chestPattern.ingredient(1, 1).isEmpty()
-                && chestPattern.ingredient(2, 2).test(stack(Items.BIRCH_PLANKS, 1))
-                && RecipeCardPattern.of(chestRecipe, 4) == null, "Chooser guessed a grid or removed the chest pattern's central gap");
-        var fromBlock = recipes.byKey(id("iron_ingot_from_iron_block")).orElseThrow().value();
-        var unshaped = RecipeCardPattern.of(fromBlock, 2);
-        require(unshaped != null && unshaped.shapeless(), "Iron block unpacking was presented as a fixed arrangement");
-
-        var cookingIds = List.of("iron_ingot_from_smelting_raw_iron", "iron_ingot_from_blasting_raw_iron",
-                "cooked_beef_from_smoking", "cooked_beef_from_campfire_cooking");
-        var stations = List.of(Items.FURNACE, Items.BLAST_FURNACE, Items.SMOKER, Items.CAMPFIRE);
-        // 同一炉料与产物的路线仍须显示不同工作站，炉料图样也不能变成工作台格子。
-        // Routes with identical input and output still need distinct station labels and a single cooking input.
-        for (int i = 0; i < cookingIds.size(); i++) {
-            var holder = recipes.byKey(id(cookingIds.get(i))).orElseThrow();
-            var recipe = holder.value();
-            var pattern = RecipeCardPattern.of(recipe, 1);
-            require(pattern != null && pattern.gridSize() == 1 && pattern.cooking() != null
-                    && pattern.ingredient(0, 0).test(stack(i < 2 ? Items.RAW_IRON : Items.BEEF, 1)),
-                    "Cooking pattern lost the native single ingredient for " + holder.id());
-            var route = new PlanView.Candidate(holder.id(), recipe.getResultItem(level.registryAccess()), 1, null);
-            var stationRow = ((List<Component>) tooltipMethod.invoke(overlay, route)).get(1).getString();
-            require(stationRow.equals(text(i == 3 ? "candidate_fuelless" : "candidate_fueled", stations.get(i).getDescription())),
-                    "Cooking candidate mislabeled workstation or fuel requirement: " + stationRow);
-        }
     }
 
     private static void verifyExplanationBranches() throws Exception {

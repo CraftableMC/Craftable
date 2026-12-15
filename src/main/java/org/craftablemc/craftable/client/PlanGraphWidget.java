@@ -578,7 +578,8 @@ final class PlanGraphWidget extends AbstractWidget {
                     : net.minecraft.client.gui.screens.advancements.AdvancementWidgetType.UNOBTAINED;
             g.blitSprite(style.frameSprite(root ? net.minecraft.advancements.AdvancementType.CHALLENGE
                     : net.minecraft.advancements.AdvancementType.TASK), x, y, 26, 26);
-            if (hover || isFocused() && i == focusedCell) g.renderOutline(x - 1, y - 1, 28, 28, 0xFFFFFFFF);
+            if (isFocused() && i == focusedCell && Minecraft.getInstance().getLastInputType().isKeyboard())
+                g.renderOutline(x - 1, y - 1, 28, 28, 0xFFFFFFFF);
             g.renderItem(icon, x + 5, y + 5);
             g.renderItemDecorations(font, icon, x + 5, y + 5);
             g.pose().pushPose();
@@ -616,15 +617,32 @@ final class PlanGraphWidget extends AbstractWidget {
         return cells.stream().map(c -> new PlanGraphRouting.Node(c.id, c.x, c.y)).toList();
     }
 
+    /** 换路线时只把越界的编辑节点移回画布。浮窗位置不能影响链图平移，连迟到的预览也一样。
+     * Bring an edited node back inside the canvas only. A late preview must not pan the graph around a moved window. */
+    void reveal(String path) {
+        for (var cell : cells) if (cell.paths.contains(path)) {
+            int left = Math.clamp(x(cell), getX(), getRight() - 26);
+            int top = Math.clamp(y(cell), getY(), getBottom() - 26);
+            panX += left - x(cell);
+            panY += top - y(cell);
+            return;
+        }
+    }
+
     @Override public void onClick(double mouseX, double mouseY, int button) {
+        selectAt(mouseX, mouseY);
+    }
+
+    boolean selectAt(double mouseX, double mouseY) {
         for (int i = 0; i < cells.size(); i++) {
             var c = cells.get(i);
             if (mouseX >= x(c) && mouseX < x(c) + 26 && mouseY >= y(c) && mouseY < y(c) + 26) {
                 focusedCell = i;
                 select.accept(List.copyOf(c.paths));
-                return;
+                return true;
             }
         }
+        return false;
     }
 
     @Override protected void onDrag(double mouseX, double mouseY, double dx, double dy) {

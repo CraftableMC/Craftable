@@ -101,9 +101,26 @@ public record PlanView(CraftingResultCode code, boolean workbench, boolean compl
                     for (var e : catalog.producing(requirement.ingredient())) found.put(e.id(), e);
             }
         }
-        return new Choices(found.values().stream().limit(SearchBudget.MAX_CANDIDATES)
-                .map(e -> new Candidate(e.id(), e.output(), e.gridSize(), catalog.unavailable(e))).toList(),
-                found.size() > SearchBudget.MAX_CANDIDATES);
+        // 画的羊毛槽有 17 种做法。按 ID 直接截断可能恰好删掉当前用线做白色羊毛的路线。
+        // A painting's wool slot has 17 producers. A plain ID cutoff can lose the active string-to-wool route.
+        // 只在已经匹配的集合内留位，不扩大候选或探测上限。
+        // Reserve space only for matching entries, without raising the candidate or probe cap.
+        boolean truncated = found.size() > SearchBudget.MAX_CANDIDATES;
+        var visible = new java.util.LinkedHashSet<ResourceLocation>();
+        if (truncated) {
+            var selected = path.equals("0") ? request.recipe() : request.selections().get(path);
+            if (selected != null && found.containsKey(selected)) visible.add(selected);
+            for (var id : displayed.recipes()) {
+                if (visible.size() == SearchBudget.MAX_CANDIDATES) break;
+                if (found.containsKey(id)) visible.add(id);
+            }
+        }
+        for (var id : found.keySet()) {
+            if (visible.size() == SearchBudget.MAX_CANDIDATES) break;
+            visible.add(id);
+        }
+        return new Choices(visible.stream().map(found::get)
+                .map(e -> new Candidate(e.id(), e.output(), e.gridSize(), catalog.unavailable(e))).toList(), truncated);
     }
 
     /** 实际输入 needs 为 AND，alternatives=true 为说明用 OR；reference 仅共享真实/假设批次的规范来源，绝非资源/执行权。

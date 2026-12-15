@@ -26,7 +26,19 @@ Hover over the recipe you want to make:
 
 The default crafting key is C, and you can change it in vanilla Controls. Shift follows the rebound key. The crafting key won't steal chat or search input.
 
-Craftable removes the right-click popup from the enhanced Recipe Book. The recipe cards in details show the crafting pattern or the cooking input and result, along with the workstation you need.
+Craftable removes the vanilla right-click popup from the enhanced Recipe Book. Click the target or an ingredient in the chain to open a small recipe window. Pick a recipe and watch the chain update beside it. You can try a route even if you're missing materials. To change another step, click that item in the chain.
+
+If the window gets in the way, drag the title bar or any of the four corners. Move your mouse outside the window to scroll or drag the canvas as usual.
+
+Click a workstation tab at the top to see just its recipes. Even grayed-out tabs still work. If the tabs don't all fit, scroll over the tab bar or click the arrows on it to see the rest.
+
+To turn recipe pages, scroll over the recipes, click the arrows next to the page number, or press Page Up / Page Down. Each item lists up to 16 recipes, with a note if any were left out.
+
+Turn on **Current environment** at the top right to hide workstations confirmed to be missing and their recipes. A busy furnace, missing fuel, or a pending check won't hide a recipe. Filtering leaves your choice alone and resets when you close the detail view.
+
+A short line on the left marks your selection. A green output slot means you can finish the whole chain, yellow means you can prepare some ingredients, and red means you can't make it right now. The slot keeps the Recipe Book's default background if the result is still unknown or if you already have enough to skip this step. Hover over the output to see why.
+
+To let Craftable choose again, click the circular arrow next to the filter. Click an empty spot on the canvas or press Esc to close the window and keep your choices. Click **Craft** to start using materials, or press Esc again to leave the detail view.
 
 Also, when the interface gets too narrow, vanilla's Recipe Book overlaps part of the inventory instead of sitting beside it. Craftable keeps that layout as it is.
 
@@ -64,6 +76,10 @@ Vanilla Spectator has a slightly surprising quirk: the Recipe Book may still be 
 When a chain needs smelting or cooking, have the right furnace nearby, with its slots empty, and some fuel available. For example, you can start an iron pickaxe with raw iron when you're short on ingots.
 
 You can also search for “Iron Ingot” in the inventory Recipe Book. Different ways to make the same item share a button. Left-click a furnace recipe to see its details, or press C to process it. The 2×2 inventory screen works with a nearby furnace. The top left of the details page shows the workstations available to you.
+
+The time under the arrow is for one step. Smelting one raw iron takes 10 seconds in a furnace or just 5 in a blast furnace. With instant processing on, you'll see **Instant**. Hover over it to see how long you'd usually have to wait.
+
+The fuel slot cycles through examples. Hover to see how many batches one item can fuel, or how many items you need for one batch. Check the chain for the fuel and quantities you'll actually use.
 
 Lit, empty campfires and soul campfires can cook food using just the raw ingredients. With instant processing off, relight an extinguished campfire to resume cooking.
 

@@ -100,7 +100,8 @@ final class BrowseSnapshotTransfers {
             if (transfer.bytes == null && BROWSERS.values().stream().filter(v -> v.bytes != null).count() >= 8) continue;
             try (var lease = CraftableRequestLimiter.planning(server, id, false)) {
                 if (!lease.allowed()) continue;
-                var snapshot = CraftingSessions.refreshBrowsing(player);
+                var capture = CraftingSessions.captureBrowsing(player);
+                var snapshot = capture.snapshot();
                 boolean changed = transfer.snapshot != snapshot;
                 boolean resync = transfer.resyncRequested(snapshot);
                 transfer.snapshot = snapshot;
@@ -133,7 +134,8 @@ final class BrowseSnapshotTransfers {
                                         snapshot.allowDrops() ? CraftableServerConfig.SurplusDelivery.DROP_OVERFLOW
                                                 : CraftableServerConfig.SurplusDelivery.REQUIRE_SPACE,
                                         snapshot.maxBatches(), snapshot.maxPlanSteps(), snapshot.directPreparation(),
-                                        snapshot.timeCompression(), snapshot.maxFurnaceBatches()), snapshot.furnaceMask()));
+                                        snapshot.timeCompression(), snapshot.maxFurnaceBatches()), snapshot.furnaceMask(),
+                                capture.unavailableMask()));
             } catch (RuntimeException failure) {
                 // 规范化或捕获失败即丢弃保留的数据与资源绑定，冷却后再尝试，不发送半成品授权。
                 // Failed normalization/capture drops retained data and bindings, then cools down; no partial grant is sent.

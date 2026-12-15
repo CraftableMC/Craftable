@@ -24,7 +24,8 @@ public record EnvironmentSnapshot(
         long capturedGameTime,
         long generation,
         List<ContainerEndpoint> endpoints,
-        List<WorkstationEndpoint> workstations) {
+        List<WorkstationEndpoint> workstations,
+        int inactiveStations) {
 
     public EnvironmentSnapshot {
         Objects.requireNonNull(dimension, "dimension");
@@ -33,6 +34,11 @@ public record EnvironmentSnapshot(
         origin = origin.immutable();
         endpoints = List.copyOf(endpoints);
         workstations = List.copyOf(workstations);
+        // 同类有可用端点时，以可用为准。展示位不进入规划能力或执行端点。
+        // An available peer wins. Display-only flags never enter planning capabilities or execution endpoints.
+        if ((inactiveStations & ~WorkstationCapability.TIMED_MASK) != 0)
+            throw new IllegalArgumentException("Invalid inactive station mask");
+        for (var station : workstations) inactiveStations &= ~station.capability().bit();
         requireUniqueIds(endpoints.stream().map(ContainerEndpoint::id).toList(), "resource endpoint");
         requireUniqueIds(workstations.stream().map(WorkstationEndpoint::id).toList(), "workstation endpoint");
     }

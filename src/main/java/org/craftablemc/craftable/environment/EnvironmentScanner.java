@@ -44,6 +44,7 @@ final class EnvironmentScanner {
         BlockPos origin = player.blockPosition();
         List<ContainerEndpoint> endpoints = new ArrayList<>();
         List<WorkstationEndpoint> workstations = new ArrayList<>();
+        int inactiveStations = 0;
         endpoints.add(new ContainerEndpoint(
                 "player:" + player.getUUID() + ":inventory",
                 EndpointKind.PLAYER,
@@ -111,8 +112,8 @@ final class EnvironmentScanner {
                 continue;
             }
 
-            // 篝火的食物位和酿造台的槽位由原版加工独占，只登记当前可用的工作站能力。
-            // Native processing keeps the campfire and brewing slots. Publish only available workstation capabilities.
+            // 篝火和酿造台的槽位由原版独占。仅把已授权但暂不可用的类型标给选择页。
+            // Native processing owns the slots. Only accessible but inactive types are flagged for the chooser.
             WorkstationCapability station = null;
             if (block == Blocks.STONECUTTER) station = WorkstationCapability.STONECUTTER;
             else if (block == Blocks.SMITHING_TABLE) station = WorkstationCapability.SMITHING_TABLE;
@@ -123,7 +124,9 @@ final class EnvironmentScanner {
                 // Custom brewing can override vanilla results. Offer virtual brewing only for the vanilla table.
                 if (station == WorkstationCapability.BREWING_STAND && !level.potionBrewing().getRecipes().isEmpty()) continue;
                 var endpoint = new WorkstationEndpoint(workstationEndpointId(level, pos, station), station, pos);
-                if (endpoint.isStillAvailable(player)) workstations.add(endpoint);
+                var availability = endpoint.availability(player);
+                if (availability == WorkstationEndpoint.Availability.AVAILABLE) workstations.add(endpoint);
+                else if (availability == WorkstationEndpoint.Availability.INACTIVE) inactiveStations |= station.bit();
                 continue;
             }
 
@@ -141,6 +144,8 @@ final class EnvironmentScanner {
             var cooking = FurnaceWorkstation.capability(level, pos);
             if (cooking != null && FurnaceWorkstation.ticking(level, pos) && FurnaceWorkstation.idle(level, pos)) {
                 workstations.add(new WorkstationEndpoint(workstationEndpointId(level, pos, cooking), cooking, pos));
+            } else if (cooking != null && level.getWorldBorder().isWithinBounds(pos)) {
+                inactiveStations |= cooking.bit();
             }
 
             endpoints.add(new ContainerEndpoint(
@@ -170,7 +175,8 @@ final class EnvironmentScanner {
                 level.getGameTime(),
                 generation,
                 endpoints,
-                workstations);
+                workstations,
+                inactiveStations);
     }
 
     private static void addChest(

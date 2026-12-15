@@ -12,6 +12,7 @@ import net.neoforged.neoforge.network.connection.ConnectionType;
 import org.craftablemc.craftable.Craftable;
 import org.craftablemc.craftable.planner.CraftRequest;
 import org.craftablemc.craftable.planner.PlanView;
+import org.craftablemc.craftable.planner.SearchBudget;
 import org.craftablemc.craftable.recipe.CraftingRecipes;
 
 /** 核对解释图与真实有序成本分离：共享展示不得制造材料、已完成根或截断后仍可执行的令牌。
@@ -94,6 +95,29 @@ public final class DetailsGameTests {
                 helper.assertFalse(changed.reviewIdentity().equals(view.reviewIdentity()),
                         "new overflow must require another explicit review");
             } finally { buffer.release(); }
+        } finally { PlanningTestSupport.remove(player); }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = "minecraft", template = EMPTY)
+    public static void cappedWoolChoicesKeepTheDisplayedRecipe(GameTestHelper helper) {
+        // 画的中间一格能用任意羊毛。16 种染色配方按 ID 都排在线织白色羊毛之前。
+        // Every dye recipe sorts before the string route that actually supplies this painting.
+        var player = PlanningTestSupport.player(helper);
+        try {
+            var catalog = new CraftingRecipes(player, true);
+            var result = PlanningTestSupport.search(player, "painting", 1, false, true,
+                    new ItemStack(Items.STICK, 8), new ItemStack(Items.STRING, 4));
+            var request = request("painting");
+            var view = PlanView.from(catalog, request, result, List.of(), List.of());
+            var wool = ResourceLocation.withDefaultNamespace("white_wool_from_string");
+            var node = view.nodes().stream().filter(n -> n.recipes().contains(wool)).findFirst().orElseThrow();
+            var choices = view.choices(catalog, request, node.path());
+            var ids = choices.candidates().stream().map(PlanView.Candidate::recipe).toList();
+            helper.assertTrue(choices.truncated(), "a partial wool catalog was presented as complete");
+            helper.assertValueEqual(ids.stream().distinct().count(), (long) SearchBudget.MAX_CANDIDATES,
+                    "reserving the active recipe changed the candidate budget or duplicated a card");
+            helper.assertTrue(ids.contains(wool), "the card limit hid the active string-to-wool recipe");
         } finally { PlanningTestSupport.remove(player); }
         helper.succeed();
     }

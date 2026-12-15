@@ -40,7 +40,7 @@ final class ProcessingStationScenario {
             | WorkstationCapability.SMITHING_TABLE.bit() | WorkstationCapability.BREWING_STAND.bit();
     private static final ResourceLocation SLAB = ResourceLocation.withDefaultNamespace("cobblestone_slab_from_cobblestone_stonecutting");
     private static final ResourceLocation SWORD = ResourceLocation.withDefaultNamespace("netherite_sword_smithing");
-    private static final ResourceLocation AWKWARD = ResourceLocation.fromNamespaceAndPath(Craftable.MOD_ID, "brewing/potion/water/nether_wart");
+    static final ResourceLocation AWKWARD = ResourceLocation.fromNamespaceAndPath(Craftable.MOD_ID, "brewing/potion/water/nether_wart");
 
     private Phase phase = Phase.SETUP;
     private ModConfigSpec.ConfigValue<Boolean> compression;
@@ -129,13 +129,13 @@ final class ProcessingStationScenario {
         originalCompression = null;
     }
 
-    private static void search(Minecraft mc, String text) {
+    static void search(Minecraft mc, String text) {
         var book = RecipeBookProjection.component(mc.screen);
         ((RecipeBookComponentAccessor) book).craftable$getSearchBox().setValue(text);
         book.recipesUpdated();
     }
 
-    private static RecipeButton button(Minecraft mc, ResourceLocation recipe) {
+    static RecipeButton button(Minecraft mc, ResourceLocation recipe) {
         var book = RecipeBookProjection.component(mc.screen);
         var page = ((RecipeBookComponentAccessor) book).craftable$getRecipeBookPage();
         return ((RecipeBookPageAccessor) page).craftable$getButtons().stream().filter(button -> button.visible && button.getCollection()

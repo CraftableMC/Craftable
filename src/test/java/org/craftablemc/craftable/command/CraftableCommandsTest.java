@@ -23,7 +23,7 @@ class CraftableCommandsTest {
                 42,
                 1,
                 List.of(),
-                List.of());
+                List.of(), 0);
 
         assertDoesNotThrow(() -> CraftableCommands.environmentSummary(snapshot));
     }

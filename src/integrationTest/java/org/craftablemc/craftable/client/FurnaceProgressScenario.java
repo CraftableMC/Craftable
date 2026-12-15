@@ -1,8 +1,12 @@
 package org.craftablemc.craftable.client;
 
+import static org.craftablemc.craftable.client.RecipeChoiceChecks.read;
+
+import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.CraftingScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
@@ -11,7 +15,9 @@ import net.minecraft.client.gui.screens.recipebook.RecipeButton;
 import net.minecraft.client.gui.screens.recipebook.RecipeBookPage;
 import net.minecraft.client.gui.screens.recipebook.RecipeCollection;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
+import net.minecraft.network.protocol.game.ClientboundUpdateRecipesPacket;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.inventory.RecipeBookType;
 import net.minecraft.world.item.Item;
@@ -30,6 +36,7 @@ import org.craftablemc.craftable.client.menu.AmbientInventoryScreen;
 import org.craftablemc.craftable.client.mixin.RecipeBookComponentAccessor;
 import org.craftablemc.craftable.client.mixin.RecipeBookPageAccessor;
 import org.craftablemc.craftable.client.recipebook.ClientBrowsePlanner;
+import org.craftablemc.craftable.client.recipebook.ClientBrowsePlanner.StationStatus;
 import org.craftablemc.craftable.client.recipebook.ClientRecipeStatusStore;
 import org.craftablemc.craftable.client.recipebook.RecipeBookProjection;
 import org.craftablemc.craftable.client.recipebook.RecipeBookInputHandler;
@@ -40,12 +47,18 @@ import org.craftablemc.craftable.config.ConfigSettings;
 import org.craftablemc.craftable.config.CraftableServerConfig;
 import org.craftablemc.craftable.execution.CraftingService;
 import org.craftablemc.craftable.network.FurnaceProgressPayload;
+import org.craftablemc.craftable.planner.CraftRequest;
 import org.craftablemc.craftable.workstation.WorkstationCapability;
+import org.lwjgl.glfw.GLFW;
 
 /** 真实网络入队和炉 tick/自动交付；三种菜单只观察同一服务端进度，不制造任务、进度或预算。
  * Real network submission, furnace ticks and automatic delivery; three menus observe one authoritative order without manufacturing work, progress or budgets. */
 final class FurnaceProgressScenario {
-    private enum Phase { SETUP, OPEN, BROWSE_ROOT, FILTER_ROOT, UNFILTERED_CLICK, LEFT_CLICK, ROOT_CHOICES, ADD_STATIONS, REMOVE_STATIONS,
+    private enum Phase { SETUP, OPEN, BROWSE_ROOT, FILTER_ROOT, UNFILTERED_CLICK, LEFT_CLICK, ROOT_HOVER, ROOT_CHOICES,
+        PROBE_CHOICES, FIRST_CHOICES, OFFSCREEN, NUGGET_HINT, EMPTY_SLOT, LAST_CHOICES, COVERED_ROOT, COVERED_SLOT,
+        COMPACT_RECOVERY, COMPACT_CHOICES, FILTER_CHOICES, FURNACE_CHOICES,
+        KEYBOARD_HINT, FUEL_HINT, COMPRESSED_CHOICES, MIXED_DIAGRAMS, BYPRODUCT_HINT, NO_FUEL, MISSING_HINT, OCCUPIED, AVAILABLE_AGAIN, ADD_STATIONS,
+        REOPEN_CHOICES, REMOVE_STATIONS, BACK_TO_GRAPH, STONE_ROOT, STONE_CHOICES, STONE_TAB, RELOAD_ROOT, RELOAD_CHOICES, RELOADED,
         REQUEST, RUNNING, CLOSED, REOPEN, AMBIENT, WORKTABLE, DELIVERY, CAMPFIRE_OPEN, CAMPFIRE_BROWSE, CAMPFIRE_DELIVERY, DONE }
     private static final BlockPos TABLE = new BlockPos(2, -60, 0), CHEST = new BlockPos(1, -60, 1), FURNACE = new BlockPos(3, -60, 1);
     private static final BlockPos BLAST_FURNACE = FURNACE.east(), SMOKER = FURNACE.south(), CAMPFIRE = FURNACE.east().south();
@@ -56,6 +69,14 @@ final class FurnaceProgressScenario {
     private int age, frames, closedElapsed, renderedWorkstations;
     private Screen renderedScreen;
     private boolean queueObserved, deliveryObserved;
+    private int savedScale = -1;
+    private long fuelScope;
+    private CraftRequest originalRequest;
+    private List<ResourceLocation> ironRoutes;
+    private int probeCount, anchorPage, draggedX;
+    private ScreenRectangle anchorBounds, lastSlot, originalWindow;
+    private Object recipeGeneration;
+    private RecipeChoiceCard anchor;
     private ModConfigSpec.ConfigValue<Boolean> compression;
     private Boolean originalCompression;
 
@@ -95,6 +116,9 @@ final class FurnaceProgressScenario {
             case OPEN -> {
                 if (age < 5 || mc.player.containerMenu != mc.player.inventoryMenu
                         || mc.player.getInventory().countItem(Items.RAW_IRON) != 1) return false;
+                savedScale = mc.options.guiScale().get();
+                mc.options.guiScale().set(3);
+                mc.resizeDisplay();
                 mc.setScreen(new InventoryScreen(mc.player));
                 var book = RecipeBookProjection.component(mc.screen);
                 if (!book.isVisible()) book.toggleVisibility();
@@ -180,7 +204,16 @@ final class FurnaceProgressScenario {
                         "Furnace-only graph rendered incorrect nearby station availability: " + renderedWorkstations);
                 // 从真实根节点进入选配方。两条炉路线使用同一种原料，仍有不同配方 ID。
                 // Open the actual root node. Both stations use the same ingredient, with distinct recipe IDs.
-                clickRoot(mc, overlay);
+                originalRequest = (CraftRequest) read(CraftingPlanOverlay.class, overlay, "intent");
+                var root = RecipeChoiceChecks.root(overlay);
+                RecipeChoiceChecks.point(root.left() + 13, root.top() + 13);
+                next(Phase.ROOT_HOVER);
+            }
+            case ROOT_HOVER -> {
+                if (frames < 2) return false;
+                var overlay = activeOverlay();
+                shot(mc, "iron-node");
+                RecipeChoiceChecks.press(RecipeChoiceChecks.root(overlay));
                 next(Phase.ROOT_CHOICES);
             }
             case ROOT_CHOICES -> {
@@ -190,11 +223,311 @@ final class FurnaceProgressScenario {
                         || read(CraftingPlanOverlay.class, overlay, "pending") != null) return false;
                 var draft = (CraftingService.Draft) read(CraftingPlanOverlay.class, overlay, "draft");
                 if (draft == null) return false;
-                var ids = draft.choices().candidates().stream().map(candidate -> candidate.recipe()).toList();
-                require(ids.contains(SMELT) && ids.contains(BLAST), "Iron node chooser lost a workstation route: " + ids);
+                var page = overlay.choicePage();
+                if (frames < 2 || page.cards().isEmpty() || !ClientBrowsePlanner.ready()) return false;
+                ironRoutes = RecipeChoiceChecks.ids(page);
+                require(!page.currentOnly() && page.category() == null && ironRoutes.size() == draft.choices().candidates().size()
+                                && ironRoutes.contains(SMELT) && ironRoutes.contains(BLAST)
+                                && Math.abs(ironRoutes.indexOf(SMELT) - ironRoutes.indexOf(BLAST)) == 1,
+                        "Iron must group both raw iron routes without merging IDs: " + ironRoutes);
+                require(ClientBrowsePlanner.stationStatus(WorkstationCapability.BLAST_FURNACE) == StationStatus.ABSENT
+                                && page.tabBounds(WorkstationCapability.CRAFTING_2X2) != null
+                                && page.tabBounds(WorkstationCapability.CRAFTING_3X3) != null
+                                && page.tabBounds(WorkstationCapability.SMOKER) == null,
+                        "Iron tabs did not match the actual recipe methods");
+                RecipeChoiceChecks.layout(overlay);
+                RecipeChoiceChecks.emptyAndTruncated(page.cards().get(ironRoutes.indexOf(BLAST)).candidate());
+                require(page.pageCount() > 1 && page.selected(SMELT) && page.cardBounds(ironRoutes.indexOf(SMELT)) != null
+                                && page.cardBounds(ironRoutes.indexOf(BLAST)) != null,
+                        "Chooser failed to reveal the current recipe and matching raw iron route");
+                RecipeChoiceChecks.point(1, 1);
+                int initial = page.pageIndex();
+                RecipeChoiceChecks.press(initial == 0 ? page.nextBounds() : page.previousBounds());
+                anchorPage = page.pageIndex();
+                require(anchorPage != initial, "Could not turn the page before the next probe");
+                int first = RecipeChoiceChecks.visible(page).getFirst();
+                anchor = page.cards().get(first);
+                anchorBounds = page.cardBounds(first);
+                probeCount = ((java.util.Map<?, ?>) read(CraftingPlanOverlay.class, overlay, "candidateStates")).size();
+                next(Phase.PROBE_CHOICES);
+            }
+            case PROBE_CHOICES -> {
+                var overlay = activeOverlay();
+                var page = overlay.choicePage();
+                var states = (java.util.Map<?, ?>) read(CraftingPlanOverlay.class, overlay, "candidateStates");
+                if (frames < 2 || states.size() <= probeCount) return false;
+                // 先离开当前做法所在页，异步结论到达时不能强行翻回原页或改变相同坐标的点击目标。
+                // Leave the selected recipe's page. A real probe must neither turn back nor replace the hit target.
+                int index = ironRoutes.indexOf(anchor.candidate().recipe());
+                require(RecipeChoiceChecks.ids(page).equals(ironRoutes) && page.cards().get(index) == anchor
+                                && page.pageIndex() == anchorPage && anchorBounds.equals(page.cardBounds(index))
+                                && overlay.getFocused() == page, "An asynchronous verdict moved the current page or focus");
+                if (!states.keySet().containsAll(ironRoutes)) return false;
+                RecipeChoiceChecks.verifyPaging(overlay);
+                RecipeChoiceChecks.reveal(page, 0);
+                lastSlot = page.cardBounds(2);
+                RecipeChoiceChecks.reveal(page, ironRoutes.indexOf(SMELT));
+                next(Phase.FIRST_CHOICES);
+            }
+            case FIRST_CHOICES -> {
+                if (frames < 2) return false;
+                var page = activeOverlay().choicePage();
+                require(RecipeChoiceChecks.visible(page).size() == 3 && page.cardBounds(ironRoutes.indexOf(BLAST)) != null,
+                        "The comparison page should show three full rows including both raw iron routes");
+                shot(mc, "iron-comparison");
+                originalWindow = page.getRectangle();
+                RecipeChoiceChecks.checkEdges(activeOverlay());
+                next(Phase.OFFSCREEN);
+            }
+            case OFFSCREEN -> {
+                if (frames < 2) return false;
+                var overlay = activeOverlay();
+                shot(mc, "iron-offscreen");
+                RecipeChoiceChecks.recoverWindow(overlay, originalWindow.left(), originalWindow.top());
+                var page = overlay.choicePage();
+                RecipeChoiceChecks.press(page.tabBounds(WorkstationCapability.CRAFTING_3X3));
+                var diagram = page.diagramBounds(0);
+                require(page.cards().getFirst().pattern().input(1, 1, 0).is(Items.IRON_NUGGET),
+                        "Expected the 3x3 iron nugget recipe");
+                RecipeChoiceChecks.point(diagram.left() + 27, diagram.top() + 28);
+                next(Phase.NUGGET_HINT);
+            }
+            case NUGGET_HINT -> {
+                if (frames < 2) return false;
+                shot(mc, "iron-nuggets");
+                var page = activeOverlay().choicePage();
+                RecipeChoiceChecks.press(page.tabBounds(WorkstationCapability.CRAFTING_2X2));
+                var pattern = page.cards().getFirst().pattern();
+                var diagram = page.diagramBounds(0);
+                require(pattern.input(0, 0, 0).is(Items.IRON_BLOCK) && pattern.input(1, 0, 0).isEmpty(),
+                        "Expected a blank cell next to the iron block");
+                RecipeChoiceChecks.point(diagram.left() + 36, diagram.top() + 19);
+                next(Phase.EMPTY_SLOT);
+            }
+            case EMPTY_SLOT -> {
+                if (frames < 2) return false;
+                shot(mc, "iron-empty");
+                RecipeChoiceChecks.point(1, 1);
+                var page = activeOverlay().choicePage();
+                RecipeChoiceChecks.press(page.tabBounds(null));
+                RecipeChoiceChecks.reveal(page, ironRoutes.size() - 1);
+                next(Phase.LAST_CHOICES);
+            }
+            case LAST_CHOICES -> {
+                if (frames < 2) return false;
+                var overlay = activeOverlay();
+                var page = overlay.choicePage();
+                require(page.pageIndex() == page.pageCount() - 1 && RecipeChoiceChecks.visible(page).size() < 3,
+                        "Expected a short final page to test its empty area");
+                shot(mc, "iron-last");
+                RecipeChoiceChecks.press(lastSlot);
+                require(read(CraftingPlanOverlay.class, overlay, "pane").toString().equals("CHOICES")
+                                && originalRequest.equals(read(CraftingPlanOverlay.class, overlay, "intent")),
+                        "A blank row still selected a recipe from the previous page");
+                RecipeChoiceChecks.coverRoot(overlay);
+                next(Phase.COVERED_ROOT);
+            }
+            case COVERED_ROOT -> {
+                if (frames < 2) return false;
+                var overlay = activeOverlay();
+                var page = overlay.choicePage();
+                require(!((AbstractWidget) read(CraftingPlanOverlay.class, overlay, "graph")).isHovered(),
+                        "The recipe under the window retained hover");
+                shot(mc, "iron-covered");
+                RecipeChoiceChecks.moveWindow(page, 24 - page.getX());
+                draggedX = page.getX();
+                require(draggedX == 24, "Unable to drag the window back from the right edge");
+                RecipeChoiceChecks.pointAtIron(mc);
+                next(Phase.COVERED_SLOT);
+            }
+            case COVERED_SLOT -> {
+                if (frames < 2) return false;
+                RecipeChoiceChecks.checkInventoryIsolation(mc, GLFW.GLFW_MOUSE_BUTTON_RIGHT);
+                var page = activeOverlay().choicePage();
+                require(page.visible && progress == null, "Covered inventory input dismissed the popup or started work");
+                RecipeChoiceChecks.point(1, 1);
+                RecipeChoiceChecks.reveal(page, ironRoutes.indexOf(SMELT));
+                // 缩放前故意让标题和右侧按钮离开屏幕，必须还能从剩余的角拖回来。
+                // Put the title and controls off screen before scaling. A visible corner must still bring them back.
+                RecipeChoiceChecks.dragOutside(activeOverlay(), 1, 1);
+                mc.options.guiScale().set(4);
+                mc.resizeDisplay();
+                next(Phase.COMPACT_RECOVERY);
+            }
+            case COMPACT_RECOVERY -> {
+                var overlay = activeOverlay();
+                if (frames < 2 || overlay.width != mc.screen.width) return false;
+                RecipeChoiceChecks.recoverWindow(overlay, draggedX, (overlay.height - overlay.choicePage().getHeight()) / 2);
+                next(Phase.COMPACT_CHOICES);
+            }
+            case COMPACT_CHOICES -> {
+                var overlay = activeOverlay();
+                var page = overlay.choicePage();
+                if (frames < 2 || !ClientBrowsePlanner.ready() || page.cards().isEmpty()) return false;
+                require(mc.getWindow().getGuiScale() == 4 && RecipeChoiceChecks.ids(page).equals(ironRoutes),
+                        "Compact scale lost the selected node or rearranged candidates");
+                RecipeChoiceChecks.layout(overlay);
+                require(page.cardBounds(ironRoutes.indexOf(SMELT)) != null && RecipeChoiceChecks.visible(page).size() == 2,
+                        "Narrow mode lost the visible recipe or clipped a row");
+                shot(mc, "iron-compact");
+                RecipeChoiceChecks.verifyPaging(overlay);
+                RecipeChoiceChecks.keyboardTabs(page);
+                RecipeChoiceChecks.press(page.tabBounds(WorkstationCapability.BLAST_FURNACE));
+                require(page.category() == WorkstationCapability.BLAST_FURNACE
+                                && RecipeChoiceChecks.ids(page).contains(BLAST)
+                                && page.cards().stream().allMatch(card -> card.station() == WorkstationCapability.BLAST_FURNACE),
+                        "Absent blast furnace tab must remain browsable");
+                PlanningClientFixture.key(GLFW.GLFW_KEY_END, 0);
+                PlanningClientFixture.key(GLFW.GLFW_KEY_SPACE, 0);
+                require(page.currentOnly() && page.category() == null && page.tabBounds(WorkstationCapability.BLAST_FURNACE) == null
+                                && !RecipeChoiceChecks.ids(page).contains(BLAST) && RecipeChoiceChecks.ids(page).contains(SMELT),
+                        "Filtering an absent selected station failed to return to All");
+                mc.options.guiScale().set(3);
+                mc.resizeDisplay();
+                next(Phase.FILTER_CHOICES);
+            }
+            case FILTER_CHOICES -> {
+                var overlay = activeOverlay();
+                var page = overlay.choicePage();
+                if (frames < 2 || !ClientBrowsePlanner.ready() || page.cards().isEmpty()) return false;
+                require(page.currentOnly() && !RecipeChoiceChecks.ids(page).contains(BLAST)
+                                && page.pageCount() == Math.ceilDiv(page.cards().size(), 3),
+                        "Resize reset the environment filter or kept an obsolete page");
+                RecipeChoiceChecks.layout(overlay);
+                shot(mc, "iron-filtered");
+                RecipeChoiceChecks.press(page.filterBounds());
+                require(RecipeChoiceChecks.ids(page).equals(ironRoutes), "Removing the filter did not restore the original order");
+                RecipeChoiceChecks.press(page.filterBounds());
+                RecipeChoiceChecks.press(page.tabBounds(WorkstationCapability.FURNACE));
+                require(page.category() == WorkstationCapability.FURNACE
+                                && page.cards().stream().allMatch(card -> card.station() == WorkstationCapability.FURNACE)
+                                && page.cards().stream().map(card -> card.pattern().input(0, 0, 0).getItem()).toList()
+                                        .containsAll(List.of(Items.RAW_IRON, Items.IRON_ORE, Items.DEEPSLATE_IRON_ORE)),
+                        "Furnace tab lost raw iron, iron ore or deepslate ore");
+                RecipeChoiceChecks.layout(overlay);
+                next(Phase.FURNACE_CHOICES);
+            }
+            case FURNACE_CHOICES -> {
+                if (frames < 2 || !ClientBrowsePlanner.ready()) return false;
+                var page = activeOverlay().choicePage();
+                require(page.cards().size() == 3 && page.pageCount() == 1 && page.selected(SMELT),
+                        "Furnace-only page lost a candidate or selection");
+                checkSmeltingTime(page, false);
+                shot(mc, "iron-furnace");
+                PlanningClientFixture.key(GLFW.GLFW_KEY_END, 0);
+                next(Phase.KEYBOARD_HINT);
+            }
+            case KEYBOARD_HINT -> {
+                if (frames < 2) return false;
+                var page = activeOverlay().choicePage();
+                require(activeOverlay().getFocused() == page && page.category() == WorkstationCapability.FURNACE,
+                        "Keyboard focus activated a tab or left the chooser");
+                shot(mc, "iron-keyboard");
+                // 只移动鼠标，不点击配方，应该从键盘提示换成燃料提示。
+                // Pointer motion alone should replace the keyboard hint with the fuel tooltip.
+                var diagram = page.diagramBounds(RecipeChoiceChecks.ids(page).indexOf(SMELT));
+                RecipeChoiceChecks.point(diagram.left() + 27, diagram.top() + 46);
+                next(Phase.FUEL_HINT);
+            }
+            case FUEL_HINT -> {
+                if (frames < 3) return false;
+                shot(mc, "iron-fuel");
+                RecipeChoiceChecks.point(1, 1);
+                mc.getSingleplayerServer().submit(() -> compression.set(true)).join();
+                ClientBrowsePlanner.requestRefresh();
+                checkSmeltingTime(activeOverlay().choicePage(), null);
+                next(Phase.COMPRESSED_CHOICES);
+            }
+            case COMPRESSED_CHOICES -> {
+                var overlay = activeOverlay();
+                var page = overlay.choicePage();
+                if (!Boolean.TRUE.equals(ClientBrowsePlanner.timeCompression()) || read(CraftingPlanOverlay.class, overlay, "draft") == null) {
+                    frames = 0;
+                    return false;
+                }
+                if (frames < 2) return false;
+                checkSmeltingTime(page, true);
+                shot(mc, "iron-accelerated");
+                RecipeChoiceChecks.captureDiagrams(mc, "processing-diagrams");
+                next(Phase.MIXED_DIAGRAMS);
+            }
+            case MIXED_DIAGRAMS -> {
+                // 间隔一次轮播再取一帧，核对空桶和熔岩桶的图样。 / Capture both bucket variants one rotation apart.
+                if (age < 30 || frames < 2) return false;
+                RecipeChoiceChecks.captureDiagrams(mc, "processing-alternate");
+                next(Phase.BYPRODUCT_HINT);
+            }
+            case BYPRODUCT_HINT -> {
+                if (frames < 2) return false;
+                RecipeChoiceChecks.captureByproduct(mc);
+                var overlay = activeOverlay();
+                var page = overlay.choicePage();
+                mc.getSingleplayerServer().submit(() -> compression.set(false)).join();
+                require(originalRequest.equals(read(CraftingPlanOverlay.class, overlay, "intent")) && progress == null
+                                && mc.player.getInventory().countItem(Items.RAW_IRON) == 1
+                                && mc.player.getInventory().countItem(Items.COAL) == 1
+                                && mc.player.getInventory().countItem(Items.IRON_INGOT) == 0,
+                        "Browsing or filtering pinned, consumed or submitted a recipe");
+                fuelScope = ClientBrowsePlanner.scopeVersion();
+                setCoal(mc, false);
+                ClientBrowsePlanner.requestRefresh();
+                require(ClientBrowsePlanner.stationStatus(WorkstationCapability.FURNACE) == StationStatus.UNKNOWN,
+                        "A stale snapshot provided station authority");
+                RecipeChoiceChecks.press(page.tabBounds(null));
+                require(page.currentOnly() && RecipeChoiceChecks.ids(page).equals(ironRoutes),
+                        "The filter treated an unknown environment as a confirmed absence");
+                next(Phase.NO_FUEL);
+            }
+            case NO_FUEL -> {
+                if (!ClientBrowsePlanner.ready() || ClientBrowsePlanner.scopeVersion() == fuelScope
+                        || mc.player.getInventory().countItem(Items.COAL) != 0) return false;
+                var overlay = activeOverlay();
+                var draft = (CraftingService.Draft) read(CraftingPlanOverlay.class, overlay, "draft");
+                if (draft == null || read(CraftingPlanOverlay.class, overlay, "resourceScope").equals(fuelScope)) return false;
+                require(draft.view().code() == CraftingResultCode.MISSING_FUEL,
+                        "Unfueled smelting had the wrong chain verdict: " + draft.view().code());
+                checkFurnaceVisible(overlay, StationStatus.AVAILABLE);
+                checkSmeltingTime(overlay.choicePage(), false);
+                var page = overlay.choicePage();
+                int index = RecipeChoiceChecks.ids(page).indexOf(SMELT);
+                if (page.result(page.cards().get(index)).chain() != CraftingResultCode.MISSING_FUEL) return false;
+                RecipeChoiceChecks.reveal(page, index);
+                var diagram = page.diagramBounds(index);
+                RecipeChoiceChecks.point(diagram.left() + 103, diagram.top() + 28);
+                next(Phase.MISSING_HINT);
+            }
+            case MISSING_HINT -> {
+                if (frames < 2) return false;
+                shot(mc, "iron-missing");
+                RecipeChoiceChecks.point(1, 1);
+                // 占用原版输入槽，附近仍有炉子。缺燃料和工位占用都不能被过滤成没有炉子。
+                // Occupy the native input. Neither missing fuel nor occupation removes the station from the world.
+                setFurnaceInput(mc, new ItemStack(Items.COBBLESTONE));
+                ClientBrowsePlanner.requestRefresh();
+                next(Phase.OCCUPIED);
+            }
+            case OCCUPIED -> {
+                if (ClientBrowsePlanner.stationStatus(WorkstationCapability.FURNACE) != StationStatus.UNAVAILABLE) return false;
+                var overlay = activeOverlay();
+                if (read(CraftingPlanOverlay.class, overlay, "draft") == null) return false;
+                checkFurnaceVisible(overlay, StationStatus.UNAVAILABLE);
+                setFurnaceInput(mc, ItemStack.EMPTY);
+                setCoal(mc, true);
+                ClientBrowsePlanner.requestRefresh();
+                next(Phase.AVAILABLE_AGAIN);
+            }
+            case AVAILABLE_AGAIN -> {
+                if (ClientBrowsePlanner.stationStatus(WorkstationCapability.FURNACE) != StationStatus.AVAILABLE) return false;
+                var overlay = activeOverlay();
+                var draft = (CraftingService.Draft) read(CraftingPlanOverlay.class, overlay, "draft");
+                if (draft == null || draft.view().code() != CraftingResultCode.CREATED) return false;
+                checkFurnaceVisible(overlay, StationStatus.AVAILABLE);
                 var escape = new ScreenEvent.KeyPressed.Pre(mc.screen, org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE, 0, 0);
                 NeoForge.EVENT_BUS.post(escape);
-                require(escape.isCanceled() && CraftingPlanOverlay.active(), "Esc did not return from chooser to the graph");
+                require(escape.isCanceled() && CraftingPlanOverlay.active()
+                                && read(CraftingPlanOverlay.class, overlay, "pane").toString().equals("GRAPH")
+                                && originalRequest.equals(read(CraftingPlanOverlay.class, overlay, "intent")),
+                        "Esc failed to return from chooser without changing the request");
                 // 用同一详情页观察服务器工作站变化，校验旧快照失效后会等新快照再显示可用状态。
                 // Observe server workstation changes in the same details view. An invalidated snapshot must not keep showing old availability.
                 mc.getSingleplayerServer().submit(() -> {
@@ -209,8 +542,20 @@ final class FurnaceProgressScenario {
             }
             case ADD_STATIONS -> {
                 require(CraftingPlanOverlay.active(), "New nearby stations closed the existing details view");
-                if (frames == 0 || renderedWorkstations != WorkstationCapability.COOKING_MASK) return false;
+                if (frames == 0 || renderedWorkstations != WorkstationCapability.COOKING_MASK
+                        || read(CraftingPlanOverlay.class, activeOverlay(), "draft") == null) return false;
                 shot(mc, "nearby-workstations");
+                RecipeChoiceChecks.press(RecipeChoiceChecks.root(activeOverlay()));
+                next(Phase.REOPEN_CHOICES);
+            }
+            case REOPEN_CHOICES -> {
+                var overlay = activeOverlay();
+                if (read(CraftingPlanOverlay.class, overlay, "draft") == null || !ClientBrowsePlanner.ready()) return false;
+                var page = overlay.choicePage();
+                require(page.currentOnly() && page.category() == null && page.getX() == draggedX
+                                && RecipeChoiceChecks.ids(page).contains(BLAST),
+                        "Reopening lost the position, filter or newly available blast furnace");
+                RecipeChoiceChecks.press(page.tabBounds(WorkstationCapability.BLAST_FURNACE));
                 mc.getSingleplayerServer().submit(() -> {
                     var world = mc.getSingleplayerServer().overworld();
                     world.setBlockAndUpdate(BLAST_FURNACE, Blocks.AIR.defaultBlockState());
@@ -222,6 +567,23 @@ final class FurnaceProgressScenario {
             case REMOVE_STATIONS -> {
                 require(CraftingPlanOverlay.active(), "Removing nearby stations closed the existing details view");
                 if (frames == 0 || renderedWorkstations != WorkstationCapability.FURNACE.bit()) return false;
+                var overlay = activeOverlay();
+                var page = overlay.choicePage();
+                if (read(CraftingPlanOverlay.class, overlay, "draft") == null || !ClientBrowsePlanner.ready()) return false;
+                require(page.category() == null && !RecipeChoiceChecks.ids(page).contains(BLAST)
+                                && RecipeChoiceChecks.ids(page).contains(SMELT),
+                        "Removed station remained selected and filtered out all remaining methods");
+                PlanningClientFixture.click(page.getRight() + 10, page.viewport().top() + 8);
+                require(read(CraftingPlanOverlay.class, overlay, "pane").toString().equals("GRAPH")
+                                && originalRequest.equals(read(CraftingPlanOverlay.class, overlay, "intent")),
+                        "Clicking empty canvas changed the iron recipe or closed the parent");
+                RecipeChoiceChecks.pointAtIron(mc);
+                next(Phase.BACK_TO_GRAPH);
+            }
+            case BACK_TO_GRAPH -> {
+                if (frames < 2) return false;
+                RecipeChoiceChecks.checkInventoryIsolation(mc, GLFW.GLFW_MOUSE_BUTTON_LEFT);
+                RecipeChoiceChecks.point(1, 1);
                 mc.getSingleplayerServer().submit(() -> mc.getSingleplayerServer().overworld()
                         .setBlockAndUpdate(CAMPFIRE, Blocks.AIR.defaultBlockState())).join();
                 var escape = new ScreenEvent.KeyPressed.Pre(mc.screen, org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE, 0, 0);
@@ -229,10 +591,74 @@ final class FurnaceProgressScenario {
                 require(escape.isCanceled() && !CraftingPlanOverlay.active(), "Furnace detail did not close back to its original parent");
                 var book = RecipeBookProjection.component(mc.screen);
                 if (!book.isVisible()) book.toggleVisibility();
+                var stone = mc.level.getRecipeManager().getAllRecipesFor(RecipeType.SMELTING).stream()
+                        .filter(r -> r.value().getResultItem(mc.level.registryAccess()).is(Items.STONE)).findFirst().orElseThrow();
+                CraftingPlanOverlay.open(mc.screen, stone.id(), false);
+                next(Phase.STONE_ROOT);
+            }
+            case STONE_ROOT -> {
+                var overlay = activeOverlay();
+                if (frames < 2 || read(CraftingPlanOverlay.class, overlay, "displayedView") == null) return false;
+                RecipeChoiceChecks.press(RecipeChoiceChecks.root(overlay));
+                next(Phase.STONE_CHOICES);
+            }
+            case STONE_CHOICES -> {
+                var overlay = activeOverlay();
+                var page = overlay.choicePage();
+                if (page.cards().isEmpty() || page.result(page.cards().getFirst()).chain() == null) return false;
+                var rows = (List<?>) read(CraftingPlanOverlay.class, overlay, "rows");
+                var missing = CraftingPlanOverlay.text("missing", 1, Items.COBBLESTONE.getDescription()).getString();
+                require(rows.stream().map(Component.class::cast).map(Component::getString).anyMatch(missing::equals),
+                        "Stone should count the missing cobblestone once: " + rows);
+                require(!page.currentOnly() && page.cards().size() == 1 && page.pageCount() == 1
+                                && page.viewport().height() < page.cardBounds(0).height() * 2,
+                        "Stone inherited the last session's filter or has unused rows");
+                RecipeChoiceChecks.layout(overlay);
+                var tab = page.tabBounds(null);
+                RecipeChoiceChecks.point(tab.left() + 12, tab.top() + 14);
+                next(Phase.STONE_TAB);
+            }
+            case STONE_TAB -> {
+                if (frames < 2) return false;
+                shot(mc, "stone-tab");
+                RecipeChoiceChecks.point(1, 1);
+                PlanningClientFixture.key(GLFW.GLFW_KEY_ESCAPE, 0);
+                require(!activeOverlay().choicePage().visible, "First Esc closed the graph or kept the popup open");
+                PlanningClientFixture.key(GLFW.GLFW_KEY_ESCAPE, 0);
+                require(!CraftingPlanOverlay.active(), "Second Esc failed to close the graph");
+                CraftingPlanOverlay.open(mc.screen, SMELT, false);
+                next(Phase.RELOAD_ROOT);
+            }
+            case RELOAD_ROOT -> {
+                var overlay = activeOverlay();
+                if (frames < 2 || read(CraftingPlanOverlay.class, overlay, "displayedView") == null) return false;
+                RecipeChoiceChecks.press(RecipeChoiceChecks.root(overlay));
+                next(Phase.RELOAD_CHOICES);
+            }
+            case RELOAD_CHOICES -> {
+                var overlay = activeOverlay();
+                if (frames < 2 || overlay.choicePage().cards().isEmpty()) return false;
+                // 同一批 ID 也要退役旧选择页。重发原版目录走真实接收路径，不修改服务端配方。
+                // Even identical IDs require a new generation. Resend the vanilla catalog without editing server recipes.
+                recipeGeneration = mc.level.getRecipeManager().getRecipes();
+                var server = mc.getSingleplayerServer();
+                var id = mc.player.getUUID();
+                server.submit(() -> server.getPlayerList().getPlayer(id).connection.send(
+                        new ClientboundUpdateRecipesPacket(server.getRecipeManager().getRecipes()))).join();
+                next(Phase.RELOADED);
+            }
+            case RELOADED -> {
+                if (recipeGeneration == mc.level.getRecipeManager().getRecipes()) return false;
+                require(!CraftingPlanOverlay.active() && progress == null && mc.player.getInventory().countItem(Items.RAW_IRON) == 1
+                                && mc.player.getInventory().countItem(Items.COAL) == 1 && mc.player.getInventory().countItem(Items.IRON_INGOT) == 0,
+                        "A recipe reload retained or executed the old selection");
+                recipeGeneration = null;
+                RecipeBookProjection.component(mc.screen).recipesUpdated();
                 next(Phase.REQUEST);
             }
             case REQUEST -> {
-                if (frames < 2 || !(mc.screen instanceof InventoryScreen)) return false;
+                if (frames < 2 || !(mc.screen instanceof InventoryScreen) || !ClientBrowsePlanner.ready()
+                        || ClientRecipeStatusStore.reason(SMELT) != CraftingResultCode.CREATED) return false;
                 var button = routeButton(mc, SMELT);
                 require(button != null && RecipeButtonTargetResolver.preferredRecipe(button).id().equals(SMELT), "Furnace C target disappeared");
                 pressCreate(mc, button);
@@ -372,7 +798,49 @@ final class FurnaceProgressScenario {
         originalCompression = null;
     }
 
-    void close() { restoreCompression(Minecraft.getInstance()); }
+    private static void setCoal(Minecraft mc, boolean present) {
+        var id = mc.player.getUUID();
+        mc.getSingleplayerServer().submit(() -> {
+            var player = mc.getSingleplayerServer().getPlayerList().getPlayer(id);
+            player.getInventory().setItem(1, present ? new ItemStack(Items.COAL) : ItemStack.EMPTY);
+            player.containerMenu.broadcastChanges();
+        }).join();
+    }
+
+    private static void setFurnaceInput(Minecraft mc, ItemStack input) {
+        mc.getSingleplayerServer().submit(() -> {
+            var furnace = (AbstractFurnaceBlockEntity) mc.getSingleplayerServer().overworld().getBlockEntity(FURNACE);
+            furnace.setItem(0, input);
+            furnace.setChanged();
+        }).join();
+    }
+
+    private void checkFurnaceVisible(CraftingPlanOverlay overlay, StationStatus expected) throws ReflectiveOperationException {
+        var page = overlay.choicePage();
+        require(ClientBrowsePlanner.stationStatus(WorkstationCapability.FURNACE) == expected
+                        && page.currentOnly() && RecipeChoiceChecks.ids(page).contains(SMELT)
+                        && originalRequest.equals(read(CraftingPlanOverlay.class, overlay, "intent")),
+                "Available or occupied furnace hidden on refresh: " + expected);
+    }
+
+    // 续租可以改变等待方式，配方本身的加工时长不应随授权闪烁。
+    // Lease renewal may change the wait policy, but it must never erase the recipe's base duration.
+    private static void checkSmeltingTime(RecipeChoicePage page, Boolean compressed) {
+        int index = RecipeChoiceChecks.ids(page).indexOf(SMELT);
+        RecipeCardScenario.checkIronCost(compressed);
+        require(index >= 0 && page.cards().get(index).pattern().cost().duration().equals("10s"),
+                "Losing or renewing the lease changed the base smelting time, compression=" + compressed);
+    }
+
+    void close() {
+        var mc = Minecraft.getInstance();
+        restoreCompression(mc);
+        if (savedScale >= 0) {
+            mc.options.guiScale().set(savedScale);
+            mc.resizeDisplay();
+            savedScale = -1;
+        }
+    }
     private void next(Phase next) { phase = next; age = frames = 0; renderedScreen = null; }
     private boolean rendered(Minecraft mc) {
         var book = RecipeBookProjection.component(mc.screen);
@@ -397,27 +865,6 @@ final class FurnaceProgressScenario {
     private static CraftingPlanOverlay activeOverlay() throws ReflectiveOperationException {
         require(CraftingPlanOverlay.active(), "Recipe details closed unexpectedly");
         return (CraftingPlanOverlay) read(CraftingPlanOverlay.class, null, "current");
-    }
-
-    private static void clickRoot(Minecraft mc, CraftingPlanOverlay overlay) throws ReflectiveOperationException {
-        var graph = (AbstractWidget) read(CraftingPlanOverlay.class, overlay, "graph");
-        for (var cell : (java.util.List<?>) read(PlanGraphWidget.class, graph, "cells")) {
-            if (!read(cell.getClass(), cell, "id").equals("0")) continue;
-            double x = graph.getX() + (int) read(cell.getClass(), cell, "x") + (int) read(PlanGraphWidget.class, graph, "panX") + 8;
-            double y = graph.getY() + (int) read(cell.getClass(), cell, "y") + (int) read(PlanGraphWidget.class, graph, "panY") + 8;
-            var press = new ScreenEvent.MouseButtonPressed.Pre(mc.screen, x, y, 0);
-            NeoForge.EVENT_BUS.post(press);
-            NeoForge.EVENT_BUS.post(new ScreenEvent.MouseButtonReleased.Pre(mc.screen, x, y, 0));
-            require(press.isCanceled(), "Node click escaped details");
-            return;
-        }
-        throw new AssertionError("Recipe details did not render a root node");
-    }
-
-    private static Object read(Class<?> type, Object owner, String name) throws ReflectiveOperationException {
-        var field = type.getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(owner);
     }
 
     private static void verifyOutputGroup(net.minecraft.client.gui.screens.recipebook.RecipeBookComponent book,

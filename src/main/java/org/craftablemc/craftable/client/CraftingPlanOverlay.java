@@ -1,6 +1,7 @@
 package org.craftablemc.craftable.client;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -10,9 +11,9 @@ import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.ComponentUtils;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -28,9 +29,9 @@ import org.craftablemc.craftable.config.CraftableClientConfig;
 import org.craftablemc.craftable.execution.CraftingService;
 import org.craftablemc.craftable.network.CraftingDetailPayloads;
 import org.craftablemc.craftable.network.CreateRecipeResultPayload;
+import org.craftablemc.craftable.planner.CraftPlan;
 import org.craftablemc.craftable.planner.CraftRequest;
 import org.craftablemc.craftable.planner.PlanView;
-import org.craftablemc.craftable.workstation.WorkstationCapability;
 
 /**
  * 中文：嵌入父菜单的输入/渲染层，不替换 Minecraft 的当前 Screen，也不接管槽位生命周期。
@@ -44,7 +45,6 @@ import org.craftablemc.craftable.workstation.WorkstationCapability;
 @EventBusSubscriber(modid = Craftable.MOD_ID, value = Dist.CLIENT)
 public final class CraftingPlanOverlay extends Screen {
     private static final int STATION_X = 20, STATION_Y = 16, STATION_SPACING = 20;
-    private static final ItemStack WATER_BUCKET_PREVIEW = new ItemStack(Items.WATER_BUCKET);
     private static CraftingPlanOverlay current;
     private enum Pane { GRAPH, COSTS, CHOICES }
     private enum Work { PREVIEW, MAXIMUM, CANDIDATE, FALLBACK, AUTHORIZE, CONFIRM }
@@ -58,7 +58,7 @@ public final class CraftingPlanOverlay extends Screen {
     private Pane pane = Pane.GRAPH;
     private Work pending;
     private long inFlight = -1, sentAt, changedAt;
-    private int generation, sentGeneration, scroll, choicePage;
+    private int generation, sentGeneration, scroll;
     private boolean dirty = true;
     private boolean localDraft;
     private Object reviewedIdentity;
@@ -75,7 +75,12 @@ public final class CraftingPlanOverlay extends Screen {
     private List<String> selectedPaths = List.of();
     private String choicePath = "";
     private final Map<ResourceLocation, CraftingResultCode> candidateStates = new java.util.HashMap<>();
-    private Button applyChoice, previousChoice, nextChoice, automaticChoice;
+    private final RecipeChoicePage choicePage = new RecipeChoicePage(this::applyCandidate, candidateStates, this::automatic);
+    private enum Press { NONE, WINDOW, NODE, CANVAS }
+    private Press press = Press.NONE;
+    private boolean dragged;
+    private double pressX, pressY;
+    private boolean choiceReady;
     private boolean queuedAction;
     private ResourceLocation testingCandidate;
     private List<Object> singleRoute = List.of();
@@ -87,6 +92,8 @@ public final class CraftingPlanOverlay extends Screen {
     private PlanView displayedView;
     private Map<String, Object> displayedAlternativeGroups = Map.of();
     private final List<Component> rows = new ArrayList<>();
+    private List<Component> shortfalls = List.of();
+    private Component costSummary = Component.empty();
     private final List<net.minecraft.util.FormattedCharSequence> wrappedRows = new ArrayList<>();
     private Component notice = Component.empty();
 
@@ -135,147 +142,56 @@ public final class CraftingPlanOverlay extends Screen {
         int sliderWidth = available * 65 / 100;
         graph = addRenderableWidget(new PlanGraphWidget(14, 14, available, Math.max(30, height - 76), this::choose));
         if (displayedView != null) graph.show(displayedView, displayedAlternativeGroups);
-        graph.visible = pane == Pane.GRAPH;
+        press = Press.NONE;
         slider = addRenderableWidget(new CountSlider(14, height - 34, sliderWidth));
         create = button(18 + sliderWidth, height - 34, available - sliderWidth - 4, text("create"), this::act);
         refresh = addRenderableWidget(new RefreshButton(width - 38, height - 86));
-        // 中文：选择器是一张配方卡，候选回复就地更新，不替换焦点控件或闪现按钮列表。
-        // The chooser is one visual recipe card. Candidate replies update it
-        // in place, never replace focused widgets or flash a list of buttons.
-        int cx = width / 2, cy = Math.max(24, (height - 76) / 2 - 38);
-        previousChoice = button(cx - 108, cy + 34, 20, Component.literal("<"), () -> cycleChoice(-1));
-        nextChoice = button(cx + 88, cy + 34, 20, Component.literal(">"), () -> cycleChoice(1));
-        applyChoice = button(cx - 84, cy + 82, 82, text("use_recipe"), () -> {
-            var candidate = selectedCandidate();
-            if (candidate != null) applyCandidate(candidate);
-        });
-        automaticChoice = button(cx + 2, cy + 82, 82, text("automatic"), () -> {
-                var pins = new TreeMap<>(intent.selections());
-                pins.keySet().removeIf(this::affected);
-                choicePath = ""; pane = Pane.GRAPH;
-                change(new CraftRequest(intent.recipe(), intent.batches(), intent.partial(), intent.allowDrops(), intent.policy(), pins), true);
-        });
+        choicePage.resize(width, height);
+        addWidget(choicePage); // 最后单独绘制，画布和浮窗使用各自的鼠标坐标。 / Draw last, with a separate pointer from the canvas.
         rebuildRows();
         controls();
     }
 
-    private PlanView.Candidate selectedCandidate() {
-        if (draft == null || draft.choices().candidates().isEmpty()) return null;
-        choicePage = Math.floorMod(choicePage, draft.choices().candidates().size());
-        return draft.choices().candidates().get(choicePage);
+    @Override protected void setInitialFocus() {
+        if (pane == Pane.CHOICES) focusPane();
+        else super.setInitialFocus();
     }
 
-    private void cycleChoice(int direction) {
-        if (draft == null || draft.choices().candidates().isEmpty()) return;
-        choicePage = Math.floorMod(choicePage + direction, draft.choices().candidates().size());
-        controls();
-    }
+    RecipeChoicePage choicePage() { return choicePage; }
 
     private Button button(int x, int y, int w, Component label, Runnable action) {
         return addRenderableWidget(Button.builder(label, b -> action.run()).bounds(x, y, w, 20).build());
     }
 
-    private Component candidateLabel(PlanView.Candidate candidate) {
-        return candidate.output().getHoverName().copy().append(" ×" + candidate.output().getCount());
-    }
-
-    private RecipeCardPattern candidatePattern(PlanView.Candidate candidate) {
-        // 同步配方提供图样。选卡仍发送配方 ID 申请服务端整链预览。
-        // The synchronized recipe supplies only the diagram. Choosing its ID still requests authoritative planning.
-        var id = candidate.recipe();
-        var holder = minecraft.level.getRecipeManager().byKey(org.craftablemc.craftable.recipe.CraftingRecipes.nativeRecipeId(id))
-                .orElseGet(() -> org.craftablemc.craftable.recipe.VanillaBrewingRecipe.byId(id));
-        var pattern = RecipeCardPattern.of(holder == null ? null : holder.value(), candidate.gridSize());
-        if (pattern != null && collectsWater(candidate))
-            return new RecipeCardPattern(1, 2, List.of(pattern.ingredients().getFirst(),
-                    net.minecraft.world.item.crafting.Ingredient.of(Items.BUCKET, Items.LAVA_BUCKET)), false,
-                    pattern.cooking(), pattern.station());
-        return pattern;
-    }
-
-    private static boolean collectsWater(PlanView.Candidate candidate) {
-        return org.craftablemc.craftable.recipe.CraftingRecipes.DRY_SPONGE_WITH_WATER.equals(candidate.recipe());
-    }
-
-    private static Component candidateMethod(RecipeCardPattern pattern) {
-        if (pattern == null) return text("candidate_layout_unavailable");
-        var cooking = pattern.cooking();
-        if (pattern.station() != null) {
-            for (var icon : WorkstationIcon.ICONS) if (icon.capability() == pattern.station()) {
-                var name = icon.stack().getHoverName();
-                if (cooking == null) return name;
-                return text(cooking.requiresFuel() ? "candidate_fueled" : "candidate_fuelless", name);
-            }
-            return text("candidate_layout_unavailable");
-        }
-        var grid = pattern.gridSize() == 2 ? text("candidate_inventory_grid")
-                : text("candidate_workbench", Items.CRAFTING_TABLE.getDescription());
-        return pattern.shapeless() ? text("candidate_shapeless", grid) : grid;
-    }
-
-    private List<Component> candidateTooltip(PlanView.Candidate candidate) {
-        // 中文：GuiGraphics 接收提示行而非多行文档；短提示内嵌 LF 可能直达字形渲染而不触发换行。
-        // GuiGraphics accepts tooltip rows, not a multiline document. In-band
-        // LF can reach the glyph renderer without wrapping on short tooltips.
-        var lines = new ArrayList<Component>();
-        var pattern = candidatePattern(candidate);
-        lines.add(candidateLabel(candidate));
-        lines.add(candidateMethod(pattern));
-        if (collectsWater(candidate)) lines.add(text("candidate_collect_water"));
-        if (pattern != null) lines.addAll(candidateInputLines(pattern.ingredients()));
-        if (candidate.rejection() != null) lines.add(Component.translatable("reason.craftable."
-                + candidate.rejection().name().toLowerCase(java.util.Locale.ROOT)));
-        return lines;
-    }
-
-    private static List<Component> candidateInputLines(List<net.minecraft.world.item.crafting.Ingredient> ingredients) {
-        var groups = new ArrayList<CandidateInputGroup>();
-        for (var ingredient : ingredients) if (!ingredient.isEmpty()) {
-            var options = new ArrayList<ItemStack>();
-            for (var option : ingredient.getItems()) if (options.stream().noneMatch(s -> ItemStack.isSameItemSameComponents(s, option)))
-                options.add(option.copyWithCount(1));
-            if (options.isEmpty()) continue;
-            // 中文：截断显示前比较完整候选集合；N 个相同 OR 槽是 N 次独立选择，不要求每种备选各 N 个或全部同材质。
-            // Compare complete candidate sets BEFORE display truncation. Equal
-            // OR slots mean N independent choices, not N of every alternative
-            // and not a requirement to pick the same material for all slots.
-            int at = -1;
-            for (int i = 0; i < groups.size(); i++) {
-                var other = groups.get(i).options();
-                if (other.size() == options.size() && other.stream().allMatch(s -> options.stream()
-                        .anyMatch(o -> ItemStack.isSameItemSameComponents(s, o)))) { at = i; break; }
-            }
-            if (at < 0) groups.add(new CandidateInputGroup(options, 1));
-            else groups.set(at, new CandidateInputGroup(groups.get(at).options(), groups.get(at).count() + 1));
-        }
-        var lines = new ArrayList<Component>();
-        for (var group : groups) {
-            var line = text("recipe_inputs").copy().append(" ");
-            if (group.options().size() == 1) line.append(items(List.of(group.options().getFirst().copyWithCount(group.count()))));
-            else {
-                var names = Component.empty();
-                for (var option : group.options().stream().limit(3).toList()) {
-                    if (!names.getString().isEmpty()) names.append(", ");
-                    names.append(option.getHoverName());
-                }
-                if (group.options().size() > 3) names.append(", …");
-                line.append(text("input_options", group.count(), names));
-            }
-            lines.add(line);
-        }
-        return lines;
-    }
-
-    private record CandidateInputGroup(List<ItemStack> options, int count) {}
 
     private void choose(List<String> paths) {
-        if (paths.isEmpty()) return;
+        if (paths.isEmpty() || dirty || draft == null || pending == Work.CONFIRM) return;
         selectedPaths = List.copyOf(paths);
         choicePath = paths.getFirst();
         pane = Pane.CHOICES;
         candidateStates.clear();
-        choicePage = 0;
+        choicePage.open();
+        updateChoiceTarget(displayedView);
         change(intent, false);
+    }
+
+    private void updateChoiceTarget(PlanView view) {
+        // 已指定的路径优先。自动选路时标出当前展示的配方，不把它写成新偏好。
+        // Highlight pinned paths first, then the displayed route without turning an automatic choice into a pin.
+        var selected = new LinkedHashSet<ResourceLocation>();
+        if (selectedPaths.contains("0")) selected.add(intent.recipe());
+        else for (var path : selectedPaths) {
+            var pinned = intent.selections().get(path);
+            if (pinned != null) selected.add(pinned);
+        }
+        Component target = text("graph");
+        if (view != null) for (var node : view.nodes()) if (node.path().equals(choicePath)) {
+            if (selected.isEmpty()) selected.addAll(node.recipes());
+            var stacks = node.made().isEmpty() ? node.needs() : node.made();
+            if (!stacks.isEmpty()) target = stacks.getFirst().getHoverName();
+            break;
+        }
+        choicePage.target(target, selected);
     }
 
     private boolean affected(String path) {
@@ -291,21 +207,60 @@ public final class CraftingPlanOverlay extends Screen {
         return new CraftRequest(intent.recipe(), intent.batches(), intent.partial(), intent.allowDrops(), intent.policy(), pins);
     }
 
+    // 同一槽位可连续改选，换代只撤销旧计划。换节点或资源失效后，必须等新的候选投影。
+    // Rapid edits replace only the plan for this slot. A new node or scope requires a fresh candidate projection.
+    private boolean editable() {
+        return pane == Pane.CHOICES && choiceReady && valid() && resourceScope == ClientBrowsePlanner.scopeVersion()
+                && (!localDraft || ClientBrowsePlanner.ready()) && !refreshPersonalPolicy();
+    }
+
     private void applyCandidate(PlanView.Candidate candidate) {
+        if (!editable() || choicePage.cards().stream().noneMatch(card -> card.candidate() == candidate)) return;
         try {
-            var next = candidateIntent(candidate.recipe());
-            pane = Pane.GRAPH; choicePath = "";
-            notice = text("choices_reset");
-            singleRoute = List.of();
-            change(next, true);
+            edit(candidateIntent(candidate.recipe()));
         } catch (IllegalArgumentException limit) {
-            notice = text("selection_limit");
+            choicePage.report(text("selection_limit"));
         }
+    }
+
+    private void automatic() {
+        if (editable()) edit(unpinned());
+    }
+
+    private CraftRequest unpinned() {
+        var pins = new TreeMap<>(intent.selections());
+        pins.keySet().removeIf(this::affected);
+        return new CraftRequest(intent.recipe(), intent.batches(), intent.partial(), intent.allowDrops(), intent.policy(), pins);
+    }
+
+    private void edit(CraftRequest next) {
+        notice = Component.empty();
+        singleRoute = List.of();
+        change(next, true);
+        choiceReady = true;
+        updateChoiceTarget(displayedView);
+    }
+
+    // 路径号可被另一张上游配方复用。只允许原父配方的同一组输入槽继续编辑。
+    // A path can be reused by a different parent recipe. Keep editing only the same parent slots.
+    private boolean sameDemand(PlanView view) {
+        if (choicePath.equals("0")) return true;
+        for (var path : selectedPaths) {
+            if (view.nodes().stream().noneMatch(n -> n.path().equals(path))) return false;
+            var parent = path.substring(0, path.lastIndexOf('.'));
+            var before = displayedView.nodes().stream().filter(n -> n.path().equals(parent)).findFirst();
+            var after = view.nodes().stream().filter(n -> n.path().equals(parent)).findFirst();
+            if (before.isEmpty() || after.isEmpty() || !before.get().recipes().equals(after.get().recipes())) return false;
+        }
+        return true;
     }
 
     private void switchPane(Pane next) {
         if (pane == Pane.CHOICES) {
             choicePath = "";
+            selectedPaths = List.of();
+            press = Press.NONE;
+            choicePage.onRelease(0, 0);
             // 中文：候选探测会替换保留的本地计划；启用权威审阅前须恢复真正意图。
             // Candidate probes replace the retained local plan. Restore the
             // actual intent before enabling its authoritative review.
@@ -313,7 +268,7 @@ public final class CraftingPlanOverlay extends Screen {
         }
         pane = next;
         scroll = 0;
-        init();
+        controls();
     }
 
     /** 中文：替换显示意图并撤销其审阅证据；不重置调度器中已经消耗的搜索预算。
@@ -327,6 +282,8 @@ public final class CraftingPlanOverlay extends Screen {
         changedAt = System.nanoTime();
         if (resetMaximum) maximum = null;
         draft = null;
+        choiceReady = false;
+        if (pane == Pane.CHOICES) choicePage.invalidate();
         clearDisplayedWitness();
         queuedAction = false;
         if (pending != Work.CONFIRM && pending != Work.AUTHORIZE) {
@@ -373,7 +330,7 @@ public final class CraftingPlanOverlay extends Screen {
     /** 中文：提交服务端的一次性令牌；按钮可用性不是权限或资源新鲜度校验的替代品。
      * English: Submit the server's one-use token; an enabled button cannot replace permission or resource-freshness checks. */
     private void confirm() {
-        if (refreshPersonalPolicy()) return;
+        if (pane == Pane.CHOICES || refreshPersonalPolicy()) return;
         long sequence = begin(Work.CONFIRM);
         PacketDistributor.sendToServer(new CraftingDetailPayloads.ConfirmRequest(
                 minecraft.player.containerMenu.containerId, sequence, intent.recipe(), draft.token(), submittedWitness));
@@ -413,7 +370,13 @@ public final class CraftingPlanOverlay extends Screen {
             pending = null; inFlight = -1;
             queuedAction = false;
             notice = text("unknown_result");
-            dirty = false;
+            // 选择页只恢复本地预览。保留 fallbackUsed，不能重发超时的请求或确认。
+            // Resume only local browsing. Keep fallbackUsed so a timeout cannot replay a request or confirmation.
+            dirty = pane == Pane.CHOICES;
+            if (dirty) {
+                fallbackUsed = true;
+                choicePage.report(text("waiting"));
+            }
             draft = null;
             clearDisplayedWitness();
             controls();
@@ -478,7 +441,7 @@ public final class CraftingPlanOverlay extends Screen {
     public static org.craftablemc.craftable.planner.CraftPlan.Witness reviewWitness(CraftRequest request, long scope) {
         var self = current;
         if (self != null) self.refreshPersonalPolicy();
-        return self != null && self.valid() && !self.dirty && self.localDraft && self.draft != null
+        return self != null && self.valid() && self.pane != Pane.CHOICES && !self.dirty && self.localDraft && self.draft != null
                 && self.draft.view().complete() && self.draft.view().code() == CraftingResultCode.CREATED && !request.partial()
                 && self.resourceScope == scope && self.displayedWitnessScope == scope
                 && request.equals(self.displayedWitnessRequest) ? self.displayedWitness : null;
@@ -498,9 +461,16 @@ public final class CraftingPlanOverlay extends Screen {
         Work work = self.pending;
         self.pending = null;
         if (self.sentGeneration != self.generation) return;
+        if (local && (scope != self.resourceScope || scope != ClientBrowsePlanner.scopeVersion())) {
+            self.change(self.intent, true);
+            return;
+        }
         var code = payload.draft().view().code();
         if (work == Work.CANDIDATE) {
-            if (code != CraftingResultCode.REQUEST_THROTTLED) self.candidateStates.put(self.testingCandidate, code);
+            if (code != CraftingResultCode.REQUEST_THROTTLED) {
+                self.candidateStates.put(self.testingCandidate, code);
+                self.choicePage.observe(self.testingCandidate, payload.draft().view(), self.selectedPaths);
+            }
             // 中文：状态回复不能每 200ms 重建当前焦点配方卡。
             // A status reply must not rebuild the focused recipe card every 200 ms.
             self.controls();
@@ -542,6 +512,23 @@ public final class CraftingPlanOverlay extends Screen {
             self.draft = new CraftingService.Draft(self.draft.token(), self.draft.view(),
                     ClientBrowsePlanner.outputChoices(self.draft.view(), self.intent, self.outputVariants));
         }
+        if (self.pane == Pane.CHOICES) {
+            // 刷新后自动路线和材质可能改变。保留分类和焦点，只更新本次草稿的目标与候选。
+            // Refreshing can change an automatic route or material. Keep the tab and focus while updating the draft.
+            if (self.sameDemand(self.draft.view())) {
+                self.updateChoiceTarget(self.draft.view());
+                self.choicePage.show(self.draft.choices());
+                self.choiceReady = true;
+            } else {
+                // 旧路径失效时连同下游指定一起撤销，再按剩余意图重算。
+                // Drop obsolete pins and their descendants before replanning the remaining intent.
+                self.intent = self.unpinned();
+                self.maximum = null;
+                self.singleRoute = List.of();
+                self.onClose();
+                return;
+            }
+        }
         self.displayedView = self.draft.view();
         self.displayedAlternativeGroups = local ? ClientBrowsePlanner.alternativeGroups(self.displayedView) : Map.of();
         if (work != Work.AUTHORIZE) self.submittedWitness = null;
@@ -551,6 +538,7 @@ public final class CraftingPlanOverlay extends Screen {
         self.routeChanged = !self.singleRoute.isEmpty() && !self.singleRoute.equals(route)
                 || payload.draft().view().nodes().stream().anyMatch(n -> n.recipes().size() > 1);
         self.graph.show(self.draft.view(), self.displayedAlternativeGroups);
+        if (self.pane == Pane.CHOICES && self.press == Press.NONE) self.graph.reveal(self.choicePath);
         self.slider.syncValue();
         self.rebuildRows();
         self.controls();
@@ -639,16 +627,15 @@ public final class CraftingPlanOverlay extends Screen {
                     && draft.view().code() == CraftingResultCode.PARTIAL_CREATED);
         create.setTooltip(draft != null && draft.view().code() == CraftingResultCode.PARTIAL_CREATED
                 ? net.minecraft.client.gui.components.Tooltip.create(text("partial_delivery", items(draft.view().primary()))) : null);
-        refresh.visible = pane == Pane.GRAPH;
-        refresh.busy = dirty || pending != null && pending != Work.MAXIMUM && pending != Work.CANDIDATE
-                || !ClientBrowsePlanner.ready();
-        refresh.active = !refresh.busy && pending != Work.MAXIMUM;
-        slider.active = pane != Pane.CHOICES && maximum != null && maximum.lowerBound() > 1 && pending != Work.CONFIRM;
-        graph.visible = pane == Pane.GRAPH;
-        for (var button : List.of(previousChoice, nextChoice, applyChoice, automaticChoice)) button.visible = pane == Pane.CHOICES;
-        var candidate = selectedCandidate();
-        previousChoice.active = nextChoice.active = candidate != null && draft.choices().candidates().size() > 1;
-        applyChoice.active = candidate != null && !dirty;
+        choicePage.visible = pane == Pane.CHOICES;
+        // 浮窗只接管编辑操作，底层控件留在原位。候选探测也不触发刷新动画。
+        // Keep the graph controls in place during edits. Candidate probes never animate the refresh button.
+        refresh.visible = graph.visible = pane != Pane.COSTS;
+        refresh.busy = !choicePage.visible && (dirty || pending != null && pending != Work.MAXIMUM
+                || !ClientBrowsePlanner.ready());
+        refresh.active = pane == Pane.GRAPH && !refresh.busy && pending != Work.MAXIMUM;
+        slider.active = !choicePage.visible && maximum != null && maximum.lowerBound() > 1 && pending != Work.CONFIRM;
+        if (choicePage.visible) choicePage.updateEnvironment();
         slider.setTooltip(net.minecraft.client.gui.components.Tooltip.create(maximum == null || maximum.pending() ? text("max_waiting")
                 : maximum.proven() ? text("max", maximum.lowerBound()) : text("max_lower", maximum.lowerBound())));
     }
@@ -656,19 +643,32 @@ public final class CraftingPlanOverlay extends Screen {
     private void rebuildRows() {
         rows.clear();
         wrappedRows.clear();
-        if (draft == null) return;
-        var view = draft.view();
-            addRows("inputs", view.consumed());
-            addRows("outputs", view.primary());
-            addRows("surplus", view.surplus());
-            addRows("drops", view.drops());
-            if (!view.drops().isEmpty()) rows.add(text("drop_warning"));
-            for (var missing : view.missing())
-                rows.add(text("missing", missing.count(), items(missing.alternatives())).append(missing.alternatives().size() > 1 ? text("or") : Component.empty()));
+        // 缩放时即使正在重算，清单也要与仍显示的物品链来自同一份投影。
+        // Even during a resize with a preview pending, use the same projection as the visible graph.
+        var view = displayedView;
+        if (view == null) return;
+        var consumed = view.consumed();
+        costSummary = text("cost_summary", consumed.isEmpty() ? text("none") : items(consumed));
+        addRows("inputs", consumed);
+        addRows("outputs", view.primary());
+        addRows("surplus", view.surplus());
+        addRows("drops", view.drops());
+        if (!view.drops().isEmpty()) rows.add(text("drop_warning"));
+        shortfalls = view.missing().stream().map(CraftingPlanOverlay::shortfall).toList();
+        rows.addAll(shortfalls);
         // 中文：仅视图/尺寸变化时换行，不逐帧处理屏外行，让大有序计划滚动保持低成本。
         // Wrap only when the view/size changes, not for every offscreen row on
         // every frame. Large ordered plans stay cheap to scroll.
         rows.forEach(row -> wrappedRows.addAll(font.split(row, width - 36)));
+    }
+
+    private static Component shortfall(CraftPlan.Missing missing) {
+        // 数量属于整个缺口，不能再给每个备选物品标上样例堆叠数。
+        // The count belongs to the demand, not to each example stack in its alternatives.
+        var options = missing.alternatives();
+        var line = text("missing", missing.count(), ComponentUtils.formatList(options, ItemStack::getHoverName));
+        if (options.size() > 1) line.append(" · ").append(text("or"));
+        return line;
     }
 
     private void addRows(String title, List<ItemStack> stacks) {
@@ -678,7 +678,8 @@ public final class CraftingPlanOverlay extends Screen {
     }
 
     @Override public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
-        g.fill(0, 0, width, height, 0xF0202020);
+        // 父菜单已绘制，透明遮罩会透出人物和槽位。 / The parent has already drawn its avatar, slots and tooltips.
+        g.fill(0, 0, width, height, 0xFF202020);
         g.fill(10, 8, width - 10, height - 8, 0xFFC6C6C6);
         g.hLine(10, width - 11, 8, 0xFFFFFFFF);
         g.vLine(10, 8, height - 9, 0xFFFFFFFF);
@@ -687,9 +688,15 @@ public final class CraftingPlanOverlay extends Screen {
     }
 
     @Override public void render(GuiGraphics g, int mx, int my, float partialTick) {
-        int stations = pane == Pane.GRAPH ? ClientBrowsePlanner.availableWorkstations() : 0;
+        boolean choosing = pane == Pane.CHOICES;
+        int pointer = mx;
+        if (choosing && (choicePage.over(mx, my) || press != Press.NONE)) mx = -1;
+        int stations = graph.visible ? ClientBrowsePlanner.availableWorkstations() : 0;
         var hoveredStation = workstationAt(stations, mx, my);
-        super.render(g, hoveredStation == null ? mx : -1, my, partialTick);
+        // 原版控件即使禁用仍会更新悬停和提示。浮窗打开后只允许查看露出的画布与清单。
+        // Vanilla widgets still track hover when disabled. Only the exposed graph and material list stay interactive.
+        boolean overControls = choosing && (overRefresh(mx, my) || my >= slider.getY());
+        super.render(g, hoveredStation == null && !overControls ? mx : -1, my, partialTick);
         renderWorkstations(g, stations);
         if (hoveredStation != null)
             g.renderTooltip(font, text("workstation_available", hoveredStation.stack().getHoverName()), mx, my);
@@ -702,10 +709,8 @@ public final class CraftingPlanOverlay extends Screen {
                 g.drawString(font, wrappedRows.get(i), 22, 20 + i * 12 - scroll, 0xFFFFFFFF, false);
             g.disableScissor();
         }
-        if (pane == Pane.CHOICES) renderChoice(g, mx, my);
-        if (displayedView != null && pane != Pane.CHOICES) {
-            var cost = text("cost_summary", items(displayedView.consumed()));
-            g.drawString(font, font.substrByWidth(cost, width - 52).getString(), 16, height - 47, 0xFF404040, false);
+        if (displayedView != null) {
+            g.drawString(font, font.substrByWidth(costSummary, width - 52).getString(), 16, height - 47, 0xFF404040, false);
             if (mx >= 14 && mx < width - 34 && my >= height - 49 && my < height - 36)
                 g.renderComponentTooltip(font, rows, mx, my);
         }
@@ -719,19 +724,32 @@ public final class CraftingPlanOverlay extends Screen {
         // actual failures visible; absence of a token never looks actionable.
         Component status = notice;
         if (draft == null) {
-            if (pending == Work.CONFIRM) status = text("waiting");
+            if (pending == Work.CONFIRM || choosing && notice.getString().isEmpty()) status = text("waiting");
         }
         else if (draft.view().code() == CraftingResultCode.FURNACE_QUEUED)
             status = Component.translatable("message.craftable.create.furnace_queued");
         else if (draft.view().code() == CraftingResultCode.PARTIAL_CREATED)
             status = text("partial_delivery", items(draft.view().primary()));
+        else if (draft.view().code() == CraftingResultCode.MISSING_INGREDIENTS && !shortfalls.isEmpty())
+            status = shortfalls.size() == 1 ? shortfalls.getFirst() : shortfalls.getFirst().copy().append("…");
         else if (draft.view().code() != CraftingResultCode.CREATED && draft.view().code() != CraftingResultCode.PARTIAL_CREATED)
             status = Component.translatable("reason.craftable." + draft.view().code().name().toLowerCase(java.util.Locale.ROOT));
         if (!status.getString().isEmpty()) {
             g.fill(14, height - 62, width - 14, height - 51, 0xDD202020);
             g.drawString(font, font.substrByWidth(status, width - 36).getString(), 18, height - 61, 0xFFFFFFFF, false);
+            if (draft != null && !shortfalls.isEmpty() && mx >= 14 && mx < width - 14
+                    && my >= height - 62 && my < height - 51)
+                g.renderComponentTooltip(font, shortfalls, mx, my);
         }
-        queueEmbeddedTooltip();
+        if (choosing) {
+            // 浮窗在链图物品与提示之上。遮住节点时也屏蔽它的悬停。
+            // Paint above graph items and tooltips. Covered nodes also lose hover.
+            g.pose().pushPose();
+            g.pose().translate(0, 0, 600);
+            choicePage.background(g);
+            choicePage.render(g, press == Press.CANVAS || press == Press.NODE ? Integer.MIN_VALUE : pointer, my, partialTick);
+            g.pose().popPose();
+        } else queueEmbeddedTooltip();
     }
 
     private void renderWorkstations(GuiGraphics graphics, int available) {
@@ -753,17 +771,6 @@ public final class CraftingPlanOverlay extends Screen {
         return null;
     }
 
-    private record WorkstationIcon(WorkstationCapability capability, ItemStack stack) {
-        static final List<WorkstationIcon> ICONS = List.of(
-                new WorkstationIcon(WorkstationCapability.CRAFTING_3X3, new ItemStack(Items.CRAFTING_TABLE)),
-                new WorkstationIcon(WorkstationCapability.FURNACE, new ItemStack(Items.FURNACE)),
-                new WorkstationIcon(WorkstationCapability.BLAST_FURNACE, new ItemStack(Items.BLAST_FURNACE)),
-                new WorkstationIcon(WorkstationCapability.SMOKER, new ItemStack(Items.SMOKER)),
-                new WorkstationIcon(WorkstationCapability.CAMPFIRE, new ItemStack(Items.CAMPFIRE)),
-                new WorkstationIcon(WorkstationCapability.STONECUTTER, new ItemStack(Items.STONECUTTER)),
-                new WorkstationIcon(WorkstationCapability.SMITHING_TABLE, new ItemStack(Items.SMITHING_TABLE)),
-                new WorkstationIcon(WorkstationCapability.BREWING_STAND, new ItemStack(Items.BREWING_STAND)));
-    }
 
     private void queueEmbeddedTooltip() {
         // 中文：提示会排到父菜单 Minecraft.screen，但 Render.Post 时父提示遍历已结束，因此嵌入层必须自行完成最终提示绘制。
@@ -781,63 +788,6 @@ public final class CraftingPlanOverlay extends Screen {
         }
     }
 
-    private void renderChoice(GuiGraphics g, int mx, int my) {
-        int cx = width / 2, cy = Math.max(24, (height - 76) / 2 - 38);
-        ItemStack hoveredIngredient = ItemStack.EMPTY;
-        var candidate = selectedCandidate();
-        if (candidate == null) {
-            drawChoiceLabel(g, draft == null ? text("waiting") : text("none"), cx, cy + 20);
-            return;
-        }
-        var output = candidate.output();
-        var pattern = candidatePattern(candidate);
-        drawChoiceLabel(g, collectsWater(candidate) ? text("candidate_collect_water") : output.getHoverName(), cx, cy - 4);
-        drawChoiceLabel(g, candidateMethod(pattern), cx, cy + 7);
-        int outputX = pattern == null ? cx - 9 : cx + 32;
-        int outputY = cy + 34;
-        if (pattern != null) {
-            int size = pattern.gridSize();
-            int columns = size == 1 ? pattern.sourceWidth() : size;
-            int inputX = size == 1 ? cx - 50 - (columns - 1) * 9 : cx - 70;
-            int inputY = size == 1 ? cy + 34 : cy + 17;
-            long frame = minecraft.level.getGameTime() / 30;
-            for (int slot = 0; slot < columns * size; slot++) {
-                int column = slot % columns, row = slot / columns;
-                int x = inputX + column * 18, y = inputY + row * 18;
-                g.blit(ResourceLocation.withDefaultNamespace("textures/gui/container/crafting_table.png"), x, y, 29, 16, 18, 18);
-                var options = pattern.ingredient(column, row).getItems();
-                if (options.length == 0) continue;
-                var stack = options[(int) (frame % options.length)];
-                g.renderItem(stack, x + 1, y + 1);
-                if (mx >= x && mx < x + 18 && my >= y && my < y + 18) hoveredIngredient = stack;
-            }
-            g.blit(ResourceLocation.withDefaultNamespace("textures/gui/container/crafting_table.png"), cx - 6, cy + 33, 89, 35, 24, 17);
-        }
-        g.blit(ResourceLocation.withDefaultNamespace("textures/gui/container/inventory.png"), outputX, outputY, 153, 27, 18, 18);
-        g.renderItem(output, outputX + 1, outputY + 1);
-        g.renderItemDecorations(font, output, outputX + 1, outputY + 1);
-        if (collectsWater(candidate)) g.renderItem(WATER_BUCKET_PREVIEW, outputX + 20, outputY + 1);
-        drawChoiceLabel(g, Component.literal((choicePage + 1) + " / " + draft.choices().candidates().size()
-                + (draft.choices().truncated() ? " +" : "")), cx, cy + 70);
-        var state = candidateStates.getOrDefault(candidate.recipe(), candidate.rejection());
-        String marker = state == null || state == CraftingResultCode.SEARCH_BUDGET_EXCEEDED ? "?"
-                : state == CraftingResultCode.CREATED ? "+" : state == CraftingResultCode.PARTIAL_CREATED ? "!" : "×";
-        g.drawString(font, marker, outputX + (collectsWater(candidate) ? 42 : 25), outputY + 5,
-                state == CraftingResultCode.CREATED ? 0xFF208020 : 0xFF803030, false);
-        // 中文：全部槽位/物品绘完后再画提示，避免后续纹理覆盖较早槽位的提示。
-        // Draw tooltips only after every slot/item. Later texture blits otherwise
-        // cover parts of the tooltip even though it was requested for an earlier slot.
-        if (!hoveredIngredient.isEmpty()) g.renderTooltip(font, hoveredIngredient, mx, my);
-        else if (mx >= outputX - 2 && mx < outputX + 44 && my >= outputY - 4 && my < outputY + 26
-                || applyChoice.isHoveredOrFocused())
-            g.renderComponentTooltip(font, candidateTooltip(candidate), mx, my);
-    }
-
-    private void drawChoiceLabel(GuiGraphics g, Component label, int centerX, int y) {
-        var fit = font.substrByWidth(label, Math.max(0, width - 40));
-        var visual = net.minecraft.locale.Language.getInstance().getVisualOrder(fit);
-        g.drawString(font, visual, centerX - font.width(visual) / 2, y, 0xFF404040, false);
-    }
 
     /** 中文：画布上的小型刷新入口，不与主操作竞争；用线条绘制符号，因原版字体不保证含 ↻。
      * English: Small refresh affordance on the canvas, not a competing primary action.
@@ -854,63 +804,137 @@ public final class CraftingPlanOverlay extends Screen {
             setTooltip(net.minecraft.client.gui.components.Tooltip.create(text("refresh")));
         }
         @Override protected void renderWidget(GuiGraphics g, int mx, int my, float partialTick) {
-            // 中文：沿用原版按钮皮肤，仅画一个无阴影前景符号。
-            // Vanilla button skin with a single unshadowed foreground glyph.
-            var sprite = ResourceLocation.withDefaultNamespace(!active ? "widget/button_disabled"
-                    : isHoveredOrFocused() ? "widget/button_highlighted" : "widget/button");
-            g.blitSprite(sprite, getX(), getY(), width, height);
-            g.pose().pushPose();
-            g.pose().translate(getX() + 10, getY() + 10, 250);
-            if (busy) g.pose().mulPose(com.mojang.math.Axis.ZP.rotationDegrees((System.nanoTime() / 4_000_000L) % 360));
-            int color = active ? 0xFFFFFFFF : 0xFFA0A0A0;
-            // 中文：使用开放的顺时针圆弧而非方框，宽向下箭头在 GUI 缩放 1 下仍可辨向。
-            // Rounded, open clockwise arc, not a square. A broad downward
-            // arrowhead makes the direction legible even at GUI scale 1.
-            g.hLine(-2, 2, -6, color); g.hLine(-4, -3, -5, color);
-            g.hLine(3, 4, -5, color); g.hLine(-5, -4, -4, color);
-            g.hLine(4, 5, -4, color); g.hLine(-6, -5, -3, color);
-            g.vLine(-6, -3, 3, color); g.hLine(-6, -5, 3, color);
-            g.hLine(-5, -4, 4, color); g.hLine(-4, -3, 5, color);
-            g.hLine(-2, 2, 6, color); g.hLine(3, 4, 5, color);
-            g.hLine(4, 5, 4, color);
-            g.fill(5, -4, 7, -1, color);
-            g.hLine(3, 8, -2, color); g.hLine(4, 7, -1, color);
-            g.hLine(5, 6, 0, color);
-            g.pose().popPose();
+            drawRefresh(g, getX(), getY(), isHoveredOrFocused(), active, busy);
         }
+    }
+
+    static void drawRefresh(GuiGraphics g, int x, int y, boolean highlighted, boolean active, boolean busy) {
+        // 中文：沿用原版按钮皮肤，仅画一个无阴影前景符号。
+        // Vanilla button skin with a single unshadowed foreground glyph.
+        var sprite = ResourceLocation.withDefaultNamespace(!active ? "widget/button_disabled"
+                : highlighted ? "widget/button_highlighted" : "widget/button");
+        g.blitSprite(sprite, x, y, 20, 20);
+        g.pose().pushPose();
+        g.pose().translate(x + 10, y + 10, 250);
+        if (busy) g.pose().mulPose(com.mojang.math.Axis.ZP.rotationDegrees((System.nanoTime() / 4_000_000L) % 360));
+        int color = active ? 0xFFFFFFFF : 0xFFA0A0A0;
+        // 中文：使用开放的顺时针圆弧而非方框，宽向下箭头在 GUI 缩放 1 下仍可辨向。
+        // Rounded, open clockwise arc, not a square. A broad downward
+        // arrowhead makes the direction legible even at GUI scale 1.
+        g.hLine(-2, 2, -6, color); g.hLine(-4, -3, -5, color);
+        g.hLine(3, 4, -5, color); g.hLine(-5, -4, -4, color);
+        g.hLine(4, 5, -4, color); g.hLine(-6, -5, -3, color);
+        g.vLine(-6, -3, 3, color); g.hLine(-6, -5, 3, color);
+        g.hLine(-5, -4, 4, color); g.hLine(-4, -3, 5, color);
+        g.hLine(-2, 2, 6, color); g.hLine(3, 4, 5, color);
+        g.hLine(4, 5, 4, color);
+        g.fill(5, -4, 7, -1, color);
+        g.hLine(3, 8, -2, color); g.hLine(4, 7, -1, color);
+        g.hLine(5, 6, 0, color);
+        g.pose().popPose();
+    }
+
+    // isMouseOver 会忽略禁用的按钮。刷新按钮仍要挡住下方节点和空白画布的操作。
+    // isMouseOver ignores disabled buttons. The refresh button still covers the canvas, even when inactive.
+    private boolean overRefresh(double x, double y) {
+        return refresh.visible && x >= refresh.getX() && x < refresh.getRight()
+                && y >= refresh.getY() && y < refresh.getBottom();
+    }
+
+    private boolean overCanvas(double x, double y) {
+        return graph.isMouseOver(x, y) && !overRefresh(x, y)
+                && workstationAt(ClientBrowsePlanner.availableWorkstations(), x, y) == null;
     }
 
     @Override public boolean mouseScrolled(double x, double y, double dx, double dy) {
         if (pane == Pane.COSTS) {
             scroll = Math.max(0, Math.min(Math.max(0, wrappedRows.size() * 12 - (height - 82)), scroll - (int) (dy * 24))); return true;
         }
+        if (pane == Pane.CHOICES) {
+            if (press != Press.NONE) return true;
+            if (choicePage.over(x, y)) choicePage.mouseScrolled(x, y, dx, dy);
+            else if (overCanvas(x, y)) graph.mouseScrolled(x, y, dx, dy);
+            return true;
+        }
+        if (overRefresh(x, y)) return true;
         return super.mouseScrolled(x, y, dx, dy);
     }
 
     @Override public boolean mouseClicked(double x, double y, int button) {
+        if (pane == Pane.CHOICES) {
+            if (button != 0) return true;
+            pressX = x;
+            pressY = y;
+            dragged = false;
+            press = Press.NONE;
+            if (choicePage.over(x, y)) {
+                press = Press.WINDOW;
+                choicePage.mouseClicked(x, y, button);
+            } else if (overCanvas(x, y)) {
+                press = graph.selectAt(x, y) ? Press.NODE : Press.CANVAS;
+            }
+            return true;
+        }
         // 中文：浮动控件优先命中，即使禁用也消费保留区域，不能选择下层节点或让输入穿透到背包。
         // Floating controls must win hit-testing over the canvas beneath.
         // Consume the reserved area even while disabled, never select a node
         // or leak an input through to the underlying inventory.
-        if (refresh != null && refresh.visible && refresh.isMouseOver(x, y)) {
+        if (overRefresh(x, y)) {
             if (refresh.mouseClicked(x, y, button)) setFocused(refresh);
             return true;
         }
         if (pane == Pane.GRAPH && workstationAt(ClientBrowsePlanner.availableWorkstations(), x, y) != null) return true;
-        return super.mouseClicked(x, y, button);
+        var before = pane;
+        boolean used = super.mouseClicked(x, y, button);
+        if (before != pane) focusPane();
+        return used;
+    }
+
+    // 从按下到释放只交给最初的接收方。跨过窗口边缘不转交拖动，也不在松开处重新命中节点。
+    // One owner from press to release. Never hand a drag across the window edge or hit-test a new node on release.
+    @Override public boolean mouseDragged(double x, double y, int button, double dx, double dy) {
+        if (pane != Pane.CHOICES) return super.mouseDragged(x, y, button, dx, dy);
+        if (button == 0) {
+            if (press == Press.WINDOW) choicePage.mouseDragged(x, y, button, dx, dy);
+            else if (press == Press.CANVAS || press == Press.NODE) {
+                dragged |= dx != 0 || dy != 0;
+                graph.mouseDragged(x, y, button, dx, dy);
+            }
+        }
+        return true;
+    }
+
+    @Override public boolean mouseReleased(double x, double y, int button) {
+        // 按住浮窗时 Esc 或重算可能先关窗。此时不能让松手位置的滑块收到一记孤立的释放。
+        // Esc or replanning may close a held popup. Never send an orphan release to the slider under the cursor.
+        if (pane != Pane.CHOICES) return !isDragging() || super.mouseReleased(x, y, button);
+        if (button != 0) return true;
+        var owner = press;
+        press = Press.NONE;
+        if (owner == Press.WINDOW) choicePage.mouseReleased(x, y, button);
+        else if (owner == Press.CANVAS && !dragged && Math.abs(x - pressX) < 2 && Math.abs(y - pressY) < 2
+                && !choicePage.over(x, y) && overCanvas(x, y)) onClose();
+        return true;
     }
 
     @Override public boolean keyPressed(int key, int scan, int modifiers) {
         if (key == 256) { onClose(); return true; }
-        boolean used = super.keyPressed(key, scan, modifiers);
+        var before = pane;
+        boolean used = pane == Pane.CHOICES ? choicePage.keyPressed(key, scan, modifiers) : super.keyPressed(key, scan, modifiers);
+        if (before != pane) focusPane();
         triggerImmediateNarration(true);
         return used;
+    }
+
+    private void focusPane() {
+        setDragging(false);
+        setFocused(pane == Pane.CHOICES ? choicePage : graph);
     }
 
     @Override public void onClose() {
         // 中文：Esc 先返回图页，再关闭嵌入层；只取消本地详情，不声称撤销已发出的服务端提交。
         // English: Esc first returns to the graph, then closes the overlay; local cancellation cannot revoke a sent server commit.
-        if (pane != Pane.GRAPH) { switchPane(Pane.GRAPH); return; }
+        if (pane != Pane.GRAPH) { switchPane(Pane.GRAPH); focusPane(); return; }
         current = null;
         ClientBrowsePlanner.cancelDetails();
     }
@@ -947,7 +971,7 @@ public final class CraftingPlanOverlay extends Screen {
         }
     }
 
-    private static net.minecraft.network.chat.MutableComponent text(String key, Object... args) {
+    static net.minecraft.network.chat.MutableComponent text(String key, Object... args) {
         return Component.translatable("screen.craftable.plan." + key, args);
     }
     private static Component items(List<ItemStack> stacks) {

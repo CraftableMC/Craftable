@@ -2,6 +2,7 @@ package org.craftablemc.craftable.recipe;
 
 import java.util.List;
 import java.util.Set;
+import javax.annotation.Nullable;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -9,6 +10,7 @@ import net.minecraft.world.item.crafting.Ingredient;
 import org.craftablemc.craftable.api.CraftingResultCode;
 import org.craftablemc.craftable.planner.CraftPlan;
 import org.craftablemc.craftable.config.DirectPreparationPolicy;
+import org.craftablemc.craftable.workstation.WorkstationCapability;
 
 /** 面向值的单代普通配方知识入口；搜索不读取玩家、Level、容器或合成钩子。
  * 所属游戏线程可以填充有界静态关系缓存，但这并非任意并发访问承诺。
@@ -38,6 +40,8 @@ public final class PlanningInput {
         this.unlocked = Set.copyOf(unlocked);
         this.directPreparation = java.util.Objects.requireNonNull(directPreparation, "directPreparation");
     }
+
+    public record FuelSample(Item item, int ticks, ItemStack remainder) {}
 
     /** 连接范围内的静态知识，与打开菜单或动态背包版本无关；客户端控制器拥有实例。
      * bind 不授予执行或暴露本地判定的权限。
@@ -110,6 +114,21 @@ public final class PlanningInput {
         public State state() { return state; }
         public int builds() { return builds; }
         int processed() { return building == null ? 0 : building.processed(); }
+
+        /** 按物品或轮播位置读取当代炉型的冻结值。返还物给副本，不把目录中的物品栈交给界面。
+         * Read this generation's station-specific fuel by item or rotation index. Never expose a catalog stack. */
+        @Nullable
+        public FuelSample fuelSample(WorkstationCapability station, @Nullable Item item, long frame) {
+            var table = index == null ? null : index.fuels.get(station);
+            if (table == null) return null;
+            if (item == null) {
+                var options = table.options().getItems();
+                if (options.length == 0) return null;
+                item = options[Math.floorMod(frame, options.length)].getItem();
+            }
+            var fuel = table.values().get(item);
+            return fuel == null ? null : new FuelSample(item, fuel.ticks(), fuel.remainder().copy());
+        }
 
         /** 连接/世代所有者调用以丢弃构建或已发布索引；取消的未完成索引永不发布。
          * The connection/generation owner discards building or published knowledge here;
