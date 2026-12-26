@@ -254,8 +254,8 @@ final class MixedMaterialScenario {
         // explanation merely because equal icons/recipe names are present.
         var root = node("0", List.of(stack(STICK, 4)), List.of(stack(STICK, 4)), List.of(id("stick")));
         var explanation = List.of(root,
-                new PlanView.Node("0.0", List.of(stack(OAK_PLANKS, 1)), List.of(), List.of(id("oak_planks")), true, false, ""),
-                new PlanView.Node("0.1", List.of(stack(OAK_PLANKS, 1)), List.of(), List.of(id("oak_planks")), true, false, ""),
+                new PlanView.Node("0.0", List.of(stack(OAK_PLANKS, 1)), List.of(), List.of(id("oak_planks")), true, false, "", ItemStack.EMPTY, 0),
+                new PlanView.Node("0.1", List.of(stack(OAK_PLANKS, 1)), List.of(), List.of(id("oak_planks")), true, false, "", ItemStack.EMPTY, 0),
                 node("0.0.0", List.of(stack(OAK_LOG, 1)), List.of(), List.of()),
                 node("0.1.0", List.of(stack(OAK_LOG, 1)), List.of(), List.of()),
                 node("0.1.1", List.of(stack(OAK_LOG, 1)), List.of(), List.of()));
@@ -292,8 +292,8 @@ final class MixedMaterialScenario {
         @SuppressWarnings("unchecked") var paths = (List<String>) value(cell, "paths");
         require(Set.copyOf(paths).equals(expected), "Mixed display lost original demand selection paths");
         selected.clear();
-        graph.onClick((int) value(cell, "x") + (int) field(PlanGraphWidget.class, graph, "panX") + 8,
-                (int) value(cell, "y") + (int) field(PlanGraphWidget.class, graph, "panY") + 8, 0);
+        var supply = (PlanGraphProjection.Cell) cell;
+        graph.onClick(graph.x(supply) + 8, graph.y(supply) + 8, 0);
         require(Set.copyOf(selected).equals(expected), "Mixed display click did not preserve independent path choices");
     }
     private static void verifyTooltip(PlanGraphWidget graph, Object cell, Item boards, int boardCount, Item log, int logCount,
@@ -308,7 +308,7 @@ final class MixedMaterialScenario {
                 "Variant tooltip summed operations solely by shared path: " + lines);
     }
     private static PlanView.Node node(String path, List<ItemStack> needs, List<ItemStack> made, List<ResourceLocation> recipes) {
-        return new PlanView.Node(path, needs, made, recipes, false, false, "");
+        return new PlanView.Node(path, needs, made, recipes, false, false, "", ItemStack.EMPTY, 0);
     }
     private static Object one(PlanGraphWidget graph, Item item) throws Exception {
         var found = new ArrayList<Object>();

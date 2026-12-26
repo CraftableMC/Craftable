@@ -39,16 +39,17 @@ final class PlanGraphProjection {
         final List<ResourceLocation> recipes = new ArrayList<>();
         final List<Integer> operations = new ArrayList<>();
         final List<ItemStack> needs = new ArrayList<>(), made = new ArrayList<>(), inputs = new ArrayList<>();
+        final List<ItemStack> required = new ArrayList<>();
         String owner, primary = "";
         boolean explanation, alternatives, deviation, sharedBatch, byproduct;
         Object alternativesKey;
         @Nullable WorkstationCapability station;
-        @Nullable RecipeProcessingCost cost;
-        @Nullable RecipeProcessingCost fuelDemand;
+        @Nullable RecipeStepInfo step;
+        @Nullable RecipeStepInfo fuelDemand;
+        ItemStack estimated = ItemStack.EMPTY;
         private Role stockRole = Role.MATERIAL;
         private ItemStack fuelIcon = ItemStack.EMPTY;
         int fuelUnits;
-        int x, y, depth, stationX, stationY;
 
         Cell(String id, String owner) { this.id = id; this.owner = owner; }
         boolean root() { return paths.contains("0"); }
@@ -56,6 +57,7 @@ final class PlanGraphProjection {
         boolean hasStation() { return station != null && station != WorkstationCapability.CRAFTING_2X2; }
         ItemStack icon() {
             if (fuelPlaceholder()) return fuelIcon;
+            if (!estimated.isEmpty()) return estimated;
             if (!root() && made.size() == 1 && (!operations.isEmpty() || !primary.isEmpty())) return made.getFirst();
             if (!needs.isEmpty()) return needs.getFirst();
             return made.isEmpty() ? ItemStack.EMPTY : made.getFirst();
@@ -75,10 +77,6 @@ final class PlanGraphProjection {
                 if (use.consumer >= 0 && use.fuel()) total = Math.addExact(total, use.count);
             return total;
         }
-        int labelCount(Cell source) {
-            int count = usedFrom(source);
-            return source.parents.size() > 1 || source.icon().getCount() != count ? count : 0;
-        }
         void use(String path, ItemStack input) {
             if (!paths.contains(path)) {
                 if (!paths.isEmpty() && (!made.isEmpty() || !recipes.isEmpty())) sharedBatch = true;
@@ -91,15 +89,13 @@ final class PlanGraphProjection {
         }
         void resolve(ItemStack output) {
             if (recipes.size() != 1 || output.isEmpty()) return;
-            var pattern = RecipeCardPattern.forStep(recipes.getFirst(), output);
-            if (pattern == null) return;
-            station = pattern.workstation();
-            cost = pattern.cost();
+            step = RecipeStepInfo.forStep(recipes.getFirst(), output);
+            if (step != null) station = step.workstation();
         }
         Role role(int slot, ItemStack input) {
-            if (cost == null || !cost.pattern().cooking().requiresFuel()) return Role.MATERIAL;
-            if (slot >= cost.pattern().ingredients().size()) return Role.FUEL;
-            if (slot == 1 && cost.pattern().collectsWater())
+            if (step == null || !step.requiresFuel()) return Role.MATERIAL;
+            if (slot >= step.ingredients().size()) return Role.FUEL;
+            if (slot == 1 && step.collectsWater())
                 return input.is(Items.LAVA_BUCKET) ? Role.FUEL_CONTAINER : Role.CONTAINER;
             return Role.MATERIAL;
         }
@@ -132,7 +128,16 @@ final class PlanGraphProjection {
     private static Map<String, Cell> attachParents(Map<String, Cell> items) {
         for (var cell : items.values()) {
             cell.children.addAll(cell.incoming.keySet());
-            for (String id : cell.children) items.get(id).parents.add(cell.id);
+            for (String id : cell.children) {
+                var source = items.get(id);
+                source.parents.add(cell.id);
+                // 说明图汇总这一步需要的件数。分支仍区分现货和补做，合计不写入实际投入。
+                // Sum the step's demand without pooling its stock and production edges or changing actual inputs.
+                if (cell.operations.isEmpty() && source.needs.size() == 1) {
+                    int amount = cell.usedFrom(source);
+                    if (amount > 0) merge(cell.required, source.needs.getFirst().copyWithCount(amount));
+                }
+            }
         }
         return items;
     }
@@ -259,10 +264,24 @@ final class PlanGraphProjection {
                     }
                     if (last != null && remaining > 0) last.use(path, need.copyWithCount(remaining));
                 }
+            } else if (!node.estimated().isEmpty()) {
+                var batch = create(path, parent(path));
+                batch.estimated = node.estimated();
+                batch.recipes.addAll(node.recipes());
+                batch.explanation = true;
+                batch.resolve(batch.estimated);
+                demands.put(path, allocation(node, batch));
             } else if (node.reference().isEmpty()) demands.put(path, describe(node));
         }
         for (var node : nodes) {
             if (node.reference().isEmpty() || produced.containsKey(parent(node.path()))) continue;
+            if (node.toProduce() > 0) {
+                var canonical = demands.get(node.reference());
+                if (canonical != null && !canonical.isEmpty() && !canonical.getFirst().estimated.isEmpty()) {
+                    demands.put(node.path(), allocation(node, canonical.getFirst()));
+                    continue;
+                }
+            }
             // 说明分支也能使用实际步骤剩下的物品，后者未必在说明树中。
             // A sketch may draw on leftovers from an actual step outside the explanatory tree.
             var source = referenced(node, demands.getOrDefault(node.reference(), produced.getOrDefault(node.reference(), List.of())));
@@ -282,10 +301,32 @@ final class PlanGraphProjection {
             int slot = slot(node.path());
             for (var source : sources) {
                 if (reaches(source, consumer, new HashSet<>())) continue;
-                int count = demand(needs, node.alternatives(), sources, source);
+                int count = !sources.getFirst().estimated.isEmpty()
+                        ? (source == sources.getFirst() ? node.toProduce() : source.needs.getFirst().getCount())
+                        : demand(needs, node.alternatives(), sources, source);
                 consumer.connect(source, new Use(node.path(), -1, -1, count, consumer.role(slot, source.icon())));
             }
         }
+    }
+
+    // 整批预计产量只保存在来源上。每条路径只连接分到的份额，同材质现货也另列，不能算成补做。
+    // Store the estimate once. Each path draws its own share and keeps stock separate even for identical items.
+    private List<Cell> allocation(PlanView.Node node, Cell batch) {
+        var sources = new ArrayList<Cell>();
+        batch.use(node.path(), batch.estimated.copyWithCount(node.toProduce()));
+        sources.add(batch);
+        int index = node.demandIndex(batch.estimated);
+        var needs = node.needs();
+        for (int i = 0; i < needs.size(); i++) {
+            var stock = needs.get(i);
+            if (i == index) stock.shrink(node.toProduce());
+            if (stock.isEmpty()) continue;
+            var cell = create(node.path(), parent(node.path()));
+            cell.needs.add(stock);
+            cell.deviation = !same(stock, batch.estimated);
+            sources.add(cell);
+        }
+        return sources;
     }
 
     // 每个原始槽只取一次需求。备选材料不能相加，同材质有多个可能的来源时也不能平分。
@@ -308,7 +349,7 @@ final class PlanGraphProjection {
     // Only sketches lack allocation data. A real step without extra fuel may reuse heat from an earlier step.
     private void processSupplies() {
         for (var cell : List.copyOf(items.values())) {
-            if (!cell.operations.isEmpty() || cell.cost == null || !cell.cost.pattern().cooking().requiresFuel()) continue;
+            if (!cell.operations.isEmpty() || cell.step == null || !cell.step.requiresFuel()) continue;
             int units = 0;
             boolean unknown = false, heatsContainer = false;
             for (var entry : cell.incoming.entrySet()) for (var use : entry.getValue()) {
@@ -321,9 +362,9 @@ final class PlanGraphProjection {
             if (heatsContainer) continue;
             var fuel = new Cell(cell.id + "#fuel", cell.id);
             fuel.explanation = true;
-            fuel.fuelDemand = cell.cost;
+            fuel.fuelDemand = cell.step;
             fuel.fuelUnits = unknown ? 0 : units;
-            if (cell.cost.pattern().fuel(0) == RecipeCardPattern.Fuel.BLAZE_POWDER)
+            if (cell.station == WorkstationCapability.BREWING_STAND)
                 fuel.fuelIcon = new ItemStack(Items.BLAZE_POWDER);
             items.put(fuel.id, fuel);
             cell.connect(fuel, new Use("", -1, -1, 0, Role.FUEL));
@@ -338,7 +379,7 @@ final class PlanGraphProjection {
         // Only the selected output gets the upstream recipe. Other variants in a sketch are already in stock.
         if (split && !node.recipes().isEmpty()) {
             var output = node.recipes().size() != 1 ? null : needs.stream()
-                    .filter(s -> RecipeCardPattern.forStep(node.recipes().getFirst(), s) != null).findFirst().orElse(null);
+                    .filter(s -> RecipeStepInfo.forStep(node.recipes().getFirst(), s) != null).findFirst().orElse(null);
             if (output == null) split = false;
             else {
                 needs = new ArrayList<>(needs);
@@ -403,6 +444,8 @@ final class PlanGraphProjection {
                 from.inputs.forEach(s -> merge(to.inputs, s));
                 from.needs.forEach(s -> merge(to.needs, s));
                 from.made.forEach(s -> merge(to.made, s));
+                if (!from.estimated.isEmpty())
+                    to.estimated.setCount(Math.addExact(to.estimated.getCount(), from.estimated.getCount()));
                 to.sharedBatch |= from.sharedBatch;
                 to.deviation |= from.deviation;
             }
@@ -445,7 +488,7 @@ final class PlanGraphProjection {
                 : Set.copyOf(CraftPlan.stackKeys(cell.needs.stream().map(s -> s.copyWithCount(1)).toList()));
         Object inputs = cell.operations.isEmpty() ? children : Set.copyOf(children);
         var key = List.of(material, cell.recipes, cell.explanation, cell.alternatives, cell.operations.isEmpty(),
-                cell.stockRole, inputs);
+                cell.stockRole, cell.estimated.isEmpty(), inputs);
         int result = keys.computeIfAbsent(key, ignored -> keys.size());
         memo.put(cell, result);
         return result;

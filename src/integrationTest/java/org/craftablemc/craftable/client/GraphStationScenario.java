@@ -38,8 +38,7 @@ final class GraphStationScenario {
         var input = catalog.bind(true, false, Set.of(), DirectPreparationPolicy.DEFAULT, WorkstationCapability.PROCESSING_MASK, 64);
         var shortChain = scene(input, "planks", CraftRequest.one(id("oak_planks")), new ItemStack(Items.OAK_LOG));
         require(shortChain.size() == 2 && shortChain.stream().noneMatch(Cell::hasStation)
-                        && shortChain.stream().anyMatch(c -> c.station == CRAFTING_2X2)
-                        && shortChain.getFirst().y == shortChain.getLast().y, "2x2 chain acquired an icon or elbow");
+                        && shortChain.stream().anyMatch(c -> c.station == CRAFTING_2X2), "2x2 chain acquired an icon or elbow");
         var pick = scene(input, "pickaxe", CraftRequest.one(id("diamond_pickaxe")),
                 new ItemStack(Items.DIAMOND, 3), new ItemStack(Items.OAK_LOG));
         require(pick.stream().filter(Cell::hasStation).count() == 1 && made(pick, CRAFTING_3X3, Items.DIAMOND_PICKAXE) == 1
@@ -60,7 +59,7 @@ final class GraphStationScenario {
         var iron = nuggets.stream().filter(c -> count(c.needs, Items.IRON_INGOT) > 0).toList();
         var product = nuggets.stream().filter(Cell::root).findFirst().orElseThrow();
         require(iron.size() == 2 && iron.stream().allMatch(c -> count(c.needs, Items.IRON_INGOT) == 1)
-                        && iron.stream().allMatch(c -> product.usedFrom(c) == 1 && product.labelCount(c) == 0)
+                        && iron.stream().allMatch(c -> product.usedFrom(c) == 1)
                         && iron.stream().filter(c -> c.operations.isEmpty() && !c.hasStation() && c.made.isEmpty()).count() == 1
                         && iron.stream().filter(Cell::hasStation).count() == 1
                         && iron.getFirst().paths.equals(iron.getLast().paths), "Stock and smelted ingots lost their distinct sources");
@@ -178,6 +177,8 @@ final class GraphStationScenario {
         var graph = new PlanGraphWidget(0, 0, 480, 320, selected::addAll);
         graph.show(view);
         GraphRoutingScenario.verifyGeometry(graph, name);
+        if (graph.items().size() == 2 && graph.items().stream().noneMatch(Cell::hasStation))
+            require(graph.y(graph.items().getFirst()) == graph.y(graph.items().getLast()), name + " unnecessary elbow");
         var operations = new HashSet<Integer>();
         for (var cell : graph.items()) {
             for (int op : cell.operations) {
@@ -185,7 +186,7 @@ final class GraphStationScenario {
                 require(operations.add(op) && cell.paths.contains(step.path()), name + " duplicate or misplaced step " + op);
             }
             if (!cell.hasStation()) continue;
-            int x = graph.x(cell) - cell.x + cell.stationX, y = graph.y(cell) - cell.y + cell.stationY;
+            int x = graph.x(cell.stepId()), y = graph.y(cell.stepId());
             require(x + 16 < graph.x(cell) && !graph.stepTooltip(cell).isEmpty(), name + " misplaced or silent station " + cell.id);
             if (cell.station == FURNACE && cell.operations.size() == 7) {
                 var lines = graph.stepTooltip(cell).stream().map(net.minecraft.network.chat.Component::getString).toList();

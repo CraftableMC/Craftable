@@ -495,12 +495,10 @@ final class RecipeChoiceChecks {
     }
 
     static ScreenRectangle root(CraftingPlanOverlay overlay) throws ReflectiveOperationException {
-        var graph = widget(overlay, "graph");
-        for (var cell : (List<?>) read(PlanGraphWidget.class, graph, "cells")) {
-            if (!read(cell.getClass(), cell, "id").equals("0")) continue;
-            int x = graph.getX() + (int) read(cell.getClass(), cell, "x") + (int) read(PlanGraphWidget.class, graph, "panX");
-            int y = graph.getY() + (int) read(cell.getClass(), cell, "y") + (int) read(PlanGraphWidget.class, graph, "panY");
-            return new ScreenRectangle(x, y, 26, 26);
+        var graph = (PlanGraphWidget) widget(overlay, "graph");
+        for (var cell : graph.items()) {
+            if (!cell.root()) continue;
+            return new ScreenRectangle(graph.x(cell), graph.y(cell), 26, 26);
         }
         throw new AssertionError("Recipe details did not render a root node");
     }

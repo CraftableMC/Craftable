@@ -76,7 +76,8 @@ final class GraphPresentationScenario {
         tooltip = tooltip(graph, planks);
         require(stepTooltip(graph, planks).contains(amount(5, Items.OAK_LOG)) && tooltip.contains(made(20, Items.OAK_PLANKS)),
                 "Merged costs lost batches");
-        require(tooltip.contains(text("shared", 5)), "Shared product lost the number of represented demands");
+        require(tooltip.contains(text("branch_use", new ItemStack(Items.OAK_BOAT).getHoverName(), 20)),
+                "Merged boat slots lost their total share");
         graph.onClick(graph.x(planks) + 8, graph.y(planks) + 8, 0);
         require(selected.equals(List.of("0.0", "0.1", "0.2", "0.3", "0.4")), "Click lost represented constraints");
         require(boat.reviewIdentity().equals(identity), "Merging modified reviewed operations");
@@ -101,14 +102,14 @@ final class GraphPresentationScenario {
                 node("0.1", named, ItemStack.EMPTY, null)), List.of()));
         require(graph.items().size() == 3, "Distinct components merged");
         graph.show(view(List.of(nodes.getFirst(), node("0.0", stack(Items.DIAMOND, 1), ItemStack.EMPTY, null),
-                new PlanView.Node("0.1", List.of(stack(Items.DIAMOND, 1)), List.of(), List.of(), true, true, "")), List.of()));
+                new PlanView.Node("0.1", List.of(stack(Items.DIAMOND, 1)), List.of(), List.of(), true, true, "", ItemStack.EMPTY, 0)), List.of()));
         require(graph.items().size() == 3, "Explanatory OR merged with actual input");
 
         var stick = id("stick");
         graph.show(view(List.of(node("0", stack(Items.DIAMOND_PICKAXE, 1), stack(Items.DIAMOND_PICKAXE, 1), pick),
                 node("0.0", stack(Items.STICK, 2), stack(Items.STICK, 4), stick),
                 node("0.0.0", stack(Items.OAK_PLANKS, 2), ItemStack.EMPTY, null),
-                new PlanView.Node("0.1", List.of(stack(Items.STICK, 2)), List.of(), List.of(), false, false, "0.0")),
+                new PlanView.Node("0.1", List.of(stack(Items.STICK, 2)), List.of(), List.of(), false, false, "0.0", ItemStack.EMPTY, 0)),
                 List.of(op(stick, "0.0", List.of(stack(Items.OAK_PLANKS, 2)), stack(Items.STICK, 4), List.of()),
                         new PlanView.Operation(pick, "0", List.of(stack(Items.STICK, 2), stack(Items.STICK, 2)),
                                 stack(Items.DIAMOND_PICKAXE, 1), List.of(), List.of(0, 0)))));
@@ -169,7 +170,7 @@ final class GraphPresentationScenario {
         var reused = cell(graph, first.secondary.getFirst());
         var left = cell(graph, second.secondary.getFirst());
         require(second.children.contains(reused.id) && !first.children.contains(reused.id)
-                        && second.usedFrom(reused) == 1 && second.labelCount(reused) == 0
+                        && second.usedFrom(reused) == 1
                         && second.incoming.get(reused.id).stream().allMatch(u -> u.origin() == 0 && u.consumer() == 1)
                         && count(reused.made, Items.BUCKET) == 1 && count(reused.needs, Items.BUCKET) == 1
                         && count(left.made, Items.BUCKET) == 1 && left.needs.isEmpty(),
@@ -222,29 +223,29 @@ final class GraphPresentationScenario {
                 && view.nodes().get(1).needs().getFirst().getCount() == 1, "Display merge rewrote true requirements");
 
         var or = List.of(stack(Items.GOLD_INGOT, 1), stack(Items.IRON_INGOT, 1));
-        graph.show(view(List.of(root, new PlanView.Node("0.0", or, List.of(), List.of(), true, true, ""),
-                new PlanView.Node("0.1", or, List.of(), List.of(), true, true, "")), List.of()));
+        graph.show(view(List.of(root, new PlanView.Node("0.0", or, List.of(), List.of(), true, true, "", ItemStack.EMPTY, 0),
+                new PlanView.Node("0.1", or, List.of(), List.of(), true, true, "", ItemStack.EMPTY, 0)), List.of()));
         require(graph.items().size() == 2 && count(cell(graph, "0.0").needs, Items.GOLD_INGOT) == 2
                 && count(cell(graph, "0.0").needs, Items.IRON_INGOT) == 2
                 && tooltip(graph, cell(graph, "0.0")).contains(text("or")), "Identical OR slots lost quantity or alternative semantics");
-        graph.show(view(List.of(root, new PlanView.Node("0.0", or, List.of(), List.of(), true, true, ""),
+        graph.show(view(List.of(root, new PlanView.Node("0.0", or, List.of(), List.of(), true, true, "", ItemStack.EMPTY, 0),
                 new PlanView.Node("0.1", List.of(stack(Items.GOLD_INGOT, 1), stack(Items.COPPER_INGOT, 1)),
-                        List.of(), List.of(), true, true, "")), List.of()));
+                        List.of(), List.of(), true, true, "", ItemStack.EMPTY, 0)), List.of()));
         require(graph.items().size() == 3, "Different OR sets were merged");
         graph.show(view(List.of(root,
-                new PlanView.Node("0.0", List.of(stack(Items.GOLD_INGOT, 1)), List.of(), List.of(id("gold_ingot_from_nuggets")), true, true, ""),
-                new PlanView.Node("0.1", List.of(stack(Items.GOLD_INGOT, 1)), List.of(), List.of(id("gold_ingot_from_nuggets")), true, true, ""),
+                new PlanView.Node("0.0", List.of(stack(Items.GOLD_INGOT, 1)), List.of(), List.of(id("gold_ingot_from_nuggets")), true, true, "", ItemStack.EMPTY, 0),
+                new PlanView.Node("0.1", List.of(stack(Items.GOLD_INGOT, 1)), List.of(), List.of(id("gold_ingot_from_nuggets")), true, true, "", ItemStack.EMPTY, 0),
                 missing("0.0.0", Items.GOLD_NUGGET), missing("0.1.0", Items.GOLD_NUGGET)), List.of()));
         require(graph.items().size() == 5, "Explanation subrecipes or leaves under different parents were merged");
         graph.show(view(List.of(root, missing("0.0", Items.GOLD_INGOT), missing("0.1", Items.GOLD_INGOT),
-                new PlanView.Node("0.2", List.of(stack(Items.GOLD_INGOT, 1)), List.of(), List.of(), true, true, "0.0")), List.of()));
+                new PlanView.Node("0.2", List.of(stack(Items.GOLD_INGOT, 1)), List.of(), List.of(), true, true, "0.0", ItemStack.EMPTY, 0)), List.of()));
         require(graph.items().size() == 2 && count(cell(graph, "0.0").needs, Items.GOLD_INGOT) == 3
                 && cell(graph, "0.0").paths.equals(List.of("0.0", "0.1", "0.2")),
                 "Equivalent sibling leaves lost quantities or paths");
         var named = stack(Items.GOLD_INGOT, 1);
         named.set(DataComponents.CUSTOM_NAME, Component.literal("Distinct missing component"));
         graph.show(view(List.of(root, missing("0.0", Items.GOLD_INGOT),
-                new PlanView.Node("0.1", List.of(named), List.of(), List.of(), true, true, "")), List.of()));
+                new PlanView.Node("0.1", List.of(named), List.of(), List.of(), true, true, "", ItemStack.EMPTY, 0)), List.of()));
         require(graph.items().size() == 3, "Missing items with different components were merged");
 
         // 中文：相同显示前缀不证明完整 Ingredient 集合相同；当前服务端返回的投影不附完整集合身份，仍须保留截断保护，即使本地原木 OR 已可合并。
@@ -256,8 +257,8 @@ final class GraphPresentationScenario {
                 Items.OAK_WOOD, Items.SPRUCE_WOOD, Items.BIRCH_WOOD, Items.JUNGLE_WOOD,
                 Items.ACACIA_WOOD, Items.DARK_OAK_WOOD, Items.MANGROVE_WOOD, Items.CHERRY_WOOD)
                 .stream().map(item -> stack(item, 1)).toList();
-        var prefixOnly = view(List.of(root, new PlanView.Node("0.0", truncated, List.of(), List.of(), true, true, ""),
-                new PlanView.Node("0.1", truncated, List.of(), List.of(), true, true, "")), List.of());
+        var prefixOnly = view(List.of(root, new PlanView.Node("0.0", truncated, List.of(), List.of(), true, true, "", ItemStack.EMPTY, 0),
+                new PlanView.Node("0.1", truncated, List.of(), List.of(), true, true, "", ItemStack.EMPTY, 0)), List.of());
         graph.show(prefixOnly);
         require(graph.items().size() == 3, "Equal truncated prefixes invented complete OR equality");
         var fullOak = new ArrayList<>(truncated); fullOak.add(stack(Items.STRIPPED_OAK_LOG, 1));
@@ -312,7 +313,7 @@ final class GraphPresentationScenario {
             var parent = "0." + path;
             nodes.add(node(parent, stack(Items.PAPER, 1), stack(Items.PAPER, 1), entry.id()));
             nodes.add(new PlanView.Node(parent + ".0", java.util.Arrays.stream(options).limit(16)
-                    .map(s -> s.copyWithCount(1)).toList(), List.of(), List.of(), true, true, ""));
+                    .map(s -> s.copyWithCount(1)).toList(), List.of(), List.of(), true, true, "", ItemStack.EMPTY, 0));
         }
         var view = view(nodes, List.of());
         var reviewed = view.reviewIdentity();
@@ -504,7 +505,8 @@ final class GraphPresentationScenario {
         require(count(supply.needs, block) == 1 && shared.children.equals(List.of(supply.id)),
                 "Shared product no longer comes from a single block");
         boolean actual = !view.operations().isEmpty();
-        require(count(shared.made, item) == (actual ? 9 : 0) && shared.operations.size() == (actual ? 1 : 0),
+        require(shared.icon().getCount() == 9 && shared.estimated.isEmpty() == actual
+                        && count(shared.made, item) == (actual ? 9 : 0) && shared.operations.size() == (actual ? 1 : 0),
                 "A shared batch was repeated or an explanatory batch was charged");
         require(tooltip(graph, shared).contains(text("extra_count", 6)) == actual,
                 "Surplus should be shown only when the reviewed operation leaves six items");
@@ -531,19 +533,19 @@ final class GraphPresentationScenario {
                 node("0.0.0", stack(Items.REDSTONE, 2), stack(Items.REDSTONE, 9), id("redstone_from_block")),
                 node("0.0.0.0", stack(Items.REDSTONE_BLOCK, 1), ItemStack.EMPTY, null),
                 node("0.0.1", stack(Items.STICK, 2), ItemStack.EMPTY, null),
-                new PlanView.Node("0.1", List.of(stack(Items.REDSTONE, 1)), List.of(), List.of(), false, false, "0.0.0"),
+                new PlanView.Node("0.1", List.of(stack(Items.REDSTONE, 1)), List.of(), List.of(), false, false, "0.0.0", ItemStack.EMPTY, 0),
                 node("0.2", stack(Items.STONE, 3), ItemStack.EMPTY, null)));
         var graph = new PlanGraphWidget(0, 0, 480, 400, ignored -> {});
         graph.show(view(nodes, List.of()));
         verifySharedOutput(graph, "0.0.0", "0.1", Items.REDSTONE);
         var distinct = new ArrayList<>(nodes);
         distinct.set(5, new PlanView.Node("0.1", List.of(stack(Items.REDSTONE, 1)), List.of(),
-                List.of(id("other_redstone")), false, false, "0.0.0"));
+                List.of(id("other_redstone")), false, false, "0.0.0", ItemStack.EMPTY, 0));
         graph.show(view(distinct, List.of()));
         require(cell(graph, "0.0.0") != cell(graph, "0.1"), "Different recipes shared a producer");
         var named = stack(Items.REDSTONE, 1);
         named.set(DataComponents.CUSTOM_NAME, Component.literal("Distinct dust"));
-        distinct.set(5, new PlanView.Node("0.1", List.of(named), List.of(), List.of(), false, false, "0.0.0"));
+        distinct.set(5, new PlanView.Node("0.1", List.of(named), List.of(), List.of(), false, false, "0.0.0", ItemStack.EMPTY, 0));
         graph.show(view(distinct, List.of()));
         require(cell(graph, "0.0.0") != cell(graph, "0.1"), "Different components shared a producer");
         distinct.set(5, node("0.1", stack(Items.REDSTONE, 1), stack(Items.REDSTONE, 9), id("redstone_from_block")));
@@ -555,7 +557,7 @@ final class GraphPresentationScenario {
         multiple.add(node("0.3", stack(Items.DIAMOND_PICKAXE, 1), ItemStack.EMPTY, id("diamond_pickaxe")));
         multiple.add(node("0.3.0", stack(Items.DIAMOND, 2), stack(Items.DIAMOND, 9), id("diamond_from_block")));
         multiple.add(node("0.3.0.0", stack(Items.DIAMOND_BLOCK, 1), ItemStack.EMPTY, null));
-        multiple.add(new PlanView.Node("0.4", List.of(stack(Items.DIAMOND, 1)), List.of(), List.of(), false, false, "0.3.0"));
+        multiple.add(new PlanView.Node("0.4", List.of(stack(Items.DIAMOND, 1)), List.of(), List.of(), false, false, "0.3.0", ItemStack.EMPTY, 0));
         graph.show(view(multiple, List.of()));
         verifyRoutingSafety(graph);
         verifySharedOutput(graph, "0.0.0", "0.1", Items.REDSTONE);
@@ -591,7 +593,7 @@ final class GraphPresentationScenario {
     }
 
     private static PlanView.Node missing(String path, net.minecraft.world.item.Item item) {
-        return new PlanView.Node(path, List.of(stack(item, 1)), List.of(), List.of(), true, true, "");
+        return new PlanView.Node(path, List.of(stack(item, 1)), List.of(), List.of(), true, true, "", ItemStack.EMPTY, 0);
     }
 
     static void capture(PlanGraphWidget graph, String name) throws Exception {
@@ -621,9 +623,8 @@ final class GraphPresentationScenario {
             int mouseX = -1, mouseY = -1;
             if (!hoverId.isEmpty()) {
                 var hover = rendered.routingNodes().stream().filter(n -> n.id().equals(hoverId)).findFirst().orElseThrow();
-                var root = cell(rendered, "0");
-                mouseX = rendered.x(root) - root.x + hover.x() + hover.size() / 2;
-                mouseY = rendered.y(root) - root.y + hover.y() + hover.size() / 2;
+                mouseX = rendered.x(hover.id()) + hover.size() / 2;
+                mouseY = rendered.y(hover.id()) + hover.size() / 2;
                 require(rendered.isMouseOver(mouseX, mouseY), "Hovered graph item outside viewport " + hoverId);
             }
             rendered.render(graphics, mouseX, mouseY, 0);
@@ -645,7 +646,7 @@ final class GraphPresentationScenario {
     }
     private static PlanView.Node node(String path, ItemStack need, ItemStack made, ResourceLocation recipe) {
         return new PlanView.Node(path, List.of(need), made.isEmpty() ? List.of() : List.of(made),
-                recipe == null ? List.of() : List.of(recipe), false, false, "");
+                recipe == null ? List.of() : List.of(recipe), false, false, "", ItemStack.EMPTY, 0);
     }
     private static PlanView.Operation op(ResourceLocation recipe, String path, List<ItemStack> inputs, ItemStack output,
             List<ItemStack> remainders) {

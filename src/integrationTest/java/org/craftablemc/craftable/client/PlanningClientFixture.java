@@ -66,12 +66,9 @@ final class PlanningClientFixture {
     static void clickNode(Item item) throws Exception {
         var graph = (PlanGraphWidget) field(overlay(), "graph");
         var popup = overlay().choicePage();
-        for (var cell : (java.util.List<?>) field(graph, "cells")) {
-            var stacks = (java.util.List<?>) field(cell, "made");
-            if (stacks.isEmpty()) stacks = (java.util.List<?>) field(cell, "needs");
-            if (stacks.stream().map(ItemStack.class::cast).noneMatch(stack -> stack.is(item))) continue;
-            int x = graph.getX() + (int) field(cell, "x") + (int) field(graph, "panX") + 13;
-            int y = graph.getY() + (int) field(cell, "y") + (int) field(graph, "panY") + 13;
+        for (var cell : graph.items()) {
+            if (!cell.icon().is(item)) continue;
+            int x = graph.x(cell) + 13, y = graph.y(cell) + 13;
             require(graph.isMouseOver(x, y) && !(popup.visible && popup.over(x, y)), "Cannot reach graph cell " + item);
             click(x, y);
             return;

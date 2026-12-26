@@ -8,6 +8,7 @@ import net.neoforged.neoforge.network.connection.ConnectionType;
 import org.craftablemc.craftable.planner.CraftPlan;
 import org.craftablemc.craftable.planner.CraftRequest;
 import org.craftablemc.craftable.planner.PlanView;
+import org.craftablemc.craftable.planner.SearchBudget;
 
 /**
  * 详情、意图与浏览快照共用的显式有界编码；不提供任意对象图或资源端点解码。
@@ -71,7 +72,7 @@ public final class CraftingWire {
         int length = count(outer, MAX_DETAIL_BYTES);
         var body = new RegistryFriendlyByteBuf(outer.readSlice(length), outer.registryAccess(), ConnectionType.OTHER);
         var session = body.readUUID(); long recipes = body.readVarLong(), resources = body.readVarLong();
-        int size = count(body, org.craftablemc.craftable.planner.SearchBudget.HARD_MAX_STEPS);
+        int size = count(body, SearchBudget.HARD_MAX_STEPS);
         var steps = new ArrayList<CraftPlan.WitnessStep>(size);
         for (int i = 0; i < size; i++) {
             var recipe = net.minecraft.resources.ResourceLocation.parse(body.readUtf(512));
@@ -447,6 +448,14 @@ public final class CraftingWire {
             buffer.writeBoolean(node.explanation());
             buffer.writeBoolean(node.alternatives());
             buffer.writeUtf(node.reference(), 32);
+            buffer.writeVarInt(node.toProduce());
+            if (node.toProduce() > 0 && node.reference().isEmpty()) {
+                // 引用已校验需求的物品和组件，整批只额外发送索引和预计数量。
+                // Reuse the validated demand's item and components. Only the index and batch count travel again.
+                var estimated = node.estimated();
+                buffer.writeVarInt(node.demandIndex(estimated));
+                buffer.writeVarInt(estimated.getCount());
+            }
         }
         buffer.writeVarInt(view.operations().size());
         for (var step : view.operations()) {
@@ -477,9 +486,17 @@ public final class CraftingWire {
             int recipes = count(buffer, 16);
             var ids = new ArrayList<net.minecraft.resources.ResourceLocation>(recipes);
             for (int j = 0; j < recipes; j++) ids.add(buffer.readResourceLocation());
-            nodes.add(new PlanView.Node(path, needs, made, ids, buffer.readBoolean(), buffer.readBoolean(), buffer.readUtf(32)));
+            boolean explanation = buffer.readBoolean(), alternatives = buffer.readBoolean();
+            String reference = buffer.readUtf(32);
+            int toProduce = count(buffer, SearchBudget.HARD_MAX_STEPS);
+            var estimated = ItemStack.EMPTY;
+            if (toProduce > 0 && reference.isEmpty()) {
+                int index = count(buffer, needs.size() - 1);
+                estimated = needs.get(index).copyWithCount(count(buffer, PlanView.MAX_ESTIMATED_OUTPUT));
+            }
+            nodes.add(new PlanView.Node(path, needs, made, ids, explanation, alternatives, reference, estimated, toProduce));
         }
-        size = count(buffer, org.craftablemc.craftable.planner.SearchBudget.HARD_MAX_STEPS);
+        size = count(buffer, SearchBudget.HARD_MAX_STEPS);
         var operations = new ArrayList<PlanView.Operation>(size);
         for (int i = 0; i < size; i++) {
             var recipe = buffer.readResourceLocation();

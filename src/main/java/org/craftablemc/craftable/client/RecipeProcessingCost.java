@@ -11,16 +11,17 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import org.craftablemc.craftable.client.recipebook.ClientBrowsePlanner;
+import org.craftablemc.craftable.recipe.FurnaceRecipe;
 import org.craftablemc.craftable.recipe.PlanningInput.FuelSample;
 
 /** 图样只解释单步的静态代价。库存、余热和实际燃料分配仍以整条物品链为准。
  * Explain a single recipe. Only the full plan accounts for stock, shared heat and actual fuel allocation. */
 record RecipeProcessingCost(RecipeCardPattern pattern) {
-    private String seconds() {
-        return BigDecimal.valueOf(pattern.cooking().ticks() * 5L, 2).stripTrailingZeros().toPlainString();
+    private static String seconds(FurnaceRecipe recipe) {
+        return BigDecimal.valueOf(recipe.ticks() * 5L, 2).stripTrailingZeros().toPlainString();
     }
 
-    String duration() { return seconds() + "s"; }
+    String duration() { return seconds(pattern.cooking()) + "s"; }
 
     @Nullable
     Boolean compression() { return ClientBrowsePlanner.timeCompression(); }
@@ -29,9 +30,11 @@ record RecipeProcessingCost(RecipeCardPattern pattern) {
         return Boolean.TRUE.equals(compression()) ? text("cost_now").getString() : duration();
     }
 
-    List<Component> timeTooltip() {
-        Boolean instant = compression();
-        return List.of(text(instant == null ? "cost_time_unknown" : instant ? "cost_instant" : "cost_timed", seconds()));
+    List<Component> timeTooltip() { return timeTooltip(pattern.cooking()); }
+
+    static List<Component> timeTooltip(FurnaceRecipe recipe) {
+        Boolean instant = ClientBrowsePlanner.timeCompression();
+        return List.of(text(instant == null ? "cost_time_unknown" : instant ? "cost_instant" : "cost_timed", seconds(recipe)));
     }
 
     /** 图标和提示使用同一帧号。优先穿插常见例子，其余帧遍历本炉型目录。高炉和烟熏炉已在目录折算。

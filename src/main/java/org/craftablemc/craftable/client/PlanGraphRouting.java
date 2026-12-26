@@ -6,7 +6,6 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /** 中文：仅处理有界显示几何，输入节点/边身份由调用者提供，输出不推断配方、数量或生产关系。
  * 视觉去交叉与共享线段不能改变逻辑边；评分只决定绘制路线。
@@ -14,7 +13,7 @@ import java.util.Set;
  * Visual crossing avoidance and shared strokes cannot change logical edges; scoring chooses only rendering routes. */
 final class PlanGraphRouting {
     static final int LANE = 6;
-    static final int MAX_MARGIN = 12;
+    private static final int MAX_MARGIN = 8;
     private static final int MAX_CANDIDATES = 40;
     private static final int OVERLAP = 1, CONTACT = 2, CROSSING = 4;
 
@@ -54,18 +53,9 @@ final class PlanGraphRouting {
         }
         private long cost() { return length + bends * 12L + crossings * 8L + outside * 96L; }
         private boolean clear() { return hits == 0 && overlaps == 0 && contacts == 0; }
-        private boolean preferredTo(Score best, boolean preferMiddle) {
-            if (best == null) return true;
-            if (preferMiddle && clear() && best.clear() && (bends > 2) != (best.bends > 2)) return bends > 2;
-            return compareTo(best) < 0;
-        }
     }
 
     static List<Link> route(List<Node> nodes, List<Edge> edges) {
-        return route(nodes, edges, Set.of());
-    }
-
-    static List<Link> route(List<Node> nodes, List<Edge> edges, Set<Edge> needSpace) {
         var byId = index(nodes);
         var order = new ArrayList<Integer>();
         var incoming = new HashMap<String, Integer>();
@@ -109,16 +99,13 @@ final class PlanGraphRouting {
             var obstacles = nodes.stream().filter(n -> n.x + n.size > min && n.x <= max).toList();
             var neighbors = placed.stream().filter(w -> byId.get(w.source).outlet() <= max
                     && byId.get(w.target).inlet() >= min).toList();
-            // 同时分流和汇流时，两端横线都可能共用。加宽重试优先用已有候选里的独立中段，仍然先避开障碍。
-            // Both ends can be shared. In the wider retry, prefer an existing clear dogleg with its own middle span.
             boolean fork = outgoing.get(edge.source) > 1, join = incoming.get(edge.target) > 1;
-            boolean preferMiddle = fork && join && source.centerY() != target.centerY() && needSpace.contains(edge);
             for (var segments : candidates(source, target, obstacles, top, bottom, fork, join)) {
                 var link = new Link(edge.source, edge.target, segments, segments);
                 var candidateScore = assess(obstacles, byId, link, neighbors, top, bottom);
-                if (candidateScore.preferredTo(bestScore, preferMiddle)) {
+                if (bestScore == null || candidateScore.compareTo(bestScore) < 0) {
                     best = link; bestScore = candidateScore;
-                    if (!preferMiddle && candidateScore.clear()
+                    if (candidateScore.clear()
                             && candidateScore.crossings == 0 && candidateScore.outside == 0 && candidateScore.bends <= 2
                             && candidateScore.length == target.inlet() - source.outlet()
                                     + Math.abs(source.centerY() - target.centerY())) break;
@@ -131,7 +118,7 @@ final class PlanGraphRouting {
 
     // 极密图的退路只走一次，不枚举更多候选。各来源的第一条线水平引出，其余横线各占预留行。
     // Dense fallback is a single pass. Start at the source height, then use one reserved row per additional outlet.
-    static List<Link> reserved(List<Node> nodes, List<Edge> edges, Map<String, Integer> lanes, int branchSpacing) {
+    static List<Link> reserved(List<Node> nodes, List<Edge> edges, Map<String, Integer> lanes) {
         var byId = index(nodes);
         var branches = new HashMap<String, Integer>();
         var links = new ArrayList<Link>();
@@ -143,7 +130,7 @@ final class PlanGraphRouting {
                 left = from.x + Node.ITEM + LANE;
                 right = lanes.get(edge.target);
                 int outlet = branches.merge(edge.source, 1, Integer::sum);
-                if (outlet > 1) y += 18 + (outlet - 2) * branchSpacing;
+                if (outlet > 1) y += 18 + (outlet - 2) * LANE;
             }
             var path = simplify(dogleg(from.outlet(), from.centerY(), to.inlet(), to.centerY(), left, right, y));
             links.add(new Link(edge.source, edge.target, path, List.of()));
@@ -155,6 +142,32 @@ final class PlanGraphRouting {
         var rendered = new ArrayList<Link>();
         for (var link : logical) rendered.add(new Link(link.source, link.target, link.segments, strokes(link, logical)));
         return List.copyOf(rendered);
+    }
+
+    // 只有同一物品的去向或同一步的原料会同时标数，其他分支可复用空间。
+    // Only branches of one source or inputs of one step appear together. Other marks may reuse space.
+    static final class LabelSlots {
+        private final List<Node> nodes;
+        private final List<Link> links;
+        private final Map<String, List<Mark>> outgoing = new HashMap<>(), incoming = new HashMap<>();
+
+        LabelSlots(List<Node> nodes, List<Link> links) {
+            this.nodes = nodes;
+            this.links = links;
+        }
+
+        Mark place(Link link, int width) {
+            var from = outgoing.computeIfAbsent(link.source, ignored -> new ArrayList<>());
+            var to = incoming.computeIfAbsent(link.target, ignored -> new ArrayList<>());
+            var simultaneous = new ArrayList<>(from);
+            simultaneous.addAll(to);
+            var mark = placeLabel(nodes, links, link, simultaneous, width);
+            if (mark != null) {
+                from.add(mark);
+                to.add(mark);
+            }
+            return mark;
+        }
     }
 
     // 在独占的一段横线上标用量。用未剪断的逻辑线扣除交叉和共享部分，数字不能盖住断口或跨到另一条支路。

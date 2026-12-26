@@ -69,16 +69,22 @@ class PlanGraphRoutingTest {
         assertTrue(fork + 2 < links.getLast().segments().getFirst().x2());
     }
 
-    @Test void batchConsumptionFitsBetweenTheProductAndStation() {
+    @Test void chestplateShowsBothBlockAndIngotRequirementsWithoutChangingTheRoute() {
+        // 预计与实际的一批金锭都走这两段线。数字太宽放不下时，保持原来的线路和站位。
+        // The estimated and actual ingot batches share this path. A wider amount cannot move the wire or the station.
         var table = new PlanGraphRouting.Node("table", 46, 5, PlanGraphRouting.Node.STATION);
-        var nodes = List.of(node("diamonds", 0, 0), table);
-        var links = PlanGraphRouting.route(nodes, List.of(edge("diamonds", "table")));
-        var mark = PlanGraphRouting.placeLabel(nodes, links, links.getFirst(), List.of(), 7);
+        var nodes = List.of(node("block", -50, 0), node("ingots", 0, 0), table, node("chestplate", 72, 0));
+        var edges = List.of(edge("block", "ingots"), edge("ingots", "table"), edge("table", "chestplate"));
+        var links = PlanGraphRouting.route(nodes, edges);
+        var slots = new PlanGraphRouting.LabelSlots(nodes, links);
+        assertNotNull(slots.place(links.getFirst(), 7));
+        var mark = slots.place(links.get(1), 7);
         assertNotNull(mark);
         assertTrue(mark.x() > 26 && mark.x() + mark.width() < table.x());
         assertTrue(mark.y() + PlanGraphRouting.Mark.HEIGHT < table.centerY() - 1);
-        assertNull(PlanGraphRouting.placeLabel(nodes, links, links.getFirst(), List.of(), 20),
+        assertNull(PlanGraphRouting.placeLabel(nodes, links, links.get(1), List.of(), 20),
                 "A wide number cannot run into the item frame or station");
+        assertEquals(0, PlanGraphRouting.score(nodes, links).bends());
     }
 
     @Test void sharedPlanksHaveIndependentQuantitiesAfterTheForkAndBeforeTheJoins() {
@@ -121,22 +127,57 @@ class PlanGraphRoutingTest {
         assertTrue(below.y() > 14, "A previous number already occupies the upper span");
     }
 
-    @Test void widerRetryLeavesLabelSpaceEvenWhenBothInputsFeedBothTables() {
-        // 两端都有同排直连时，一次竖向折返的两段横线都会被共用，分配数量便无处可放。
-        // With straight links at both ends, a single vertical bend leaves no private span to identify the allocation.
+    @Test void fenceQuantitiesFitOnThePrivateSpansOfTheCompactChain() {
+        // 木板直接做栅栏的那条线跨过木棍，不能把 4 标在去木棍的共同出口或最终汇流处。
+        // Four planks bypass the sticks. Keep that count off the common outlet and the final shared inlet.
+        var table = new PlanGraphRouting.Node("table", 96, 5, PlanGraphRouting.Node.STATION);
+        var nodes = List.of(node("planks", 0, 0), node("sticks", 50, 0), table, node("fence", 122, 0));
+        var links = PlanGraphRouting.route(nodes, List.of(edge("planks", "sticks"), edge("planks", "table"),
+                edge("sticks", "table"), edge("table", "fence")));
+        var fork = links.get(1).segments().getFirst().x2();
+        var join = links.get(1).segments().getLast().x1();
+        var sticks = PlanGraphRouting.placeLabel(nodes, links, links.getFirst(), List.of(), 7);
+        var used = PlanGraphRouting.placeLabel(nodes, links, links.get(2), List.of(), 7);
+        assertNotNull(sticks);
+        assertNotNull(used);
+        assertTrue(sticks.x() > fork && sticks.x() + sticks.width() < 50);
+        assertTrue(used.x() > 76 && used.x() + used.width() <= join - 2);
+        var direct = PlanGraphRouting.placeLabel(nodes, links, links.get(1), List.of(sticks, used), 7);
+        assertNotNull(direct);
+        assertTrue(direct.x() > fork && direct.x() + direct.width() < join);
+        assertTrue(direct.y() + PlanGraphRouting.Mark.HEIGHT < 0 || direct.y() >= 26);
+        assertEquals(0, PlanGraphRouting.score(nodes, links).hits());
+    }
+
+    @Test void noPrivateSpanLeavesAmountInTooltipWithoutAddingDetours() {
+        // 两端横线都共用时，保留最短的分支，不为数字另绕一圈。
+        // Both horizontal ends are shared. Keep the short branch instead of routing around a number.
         var nodes = List.of(node("planks", 0, 0), node("sticks", 0, 36),
                 new PlanGraphRouting.Node("first", 83, 5, PlanGraphRouting.Node.STATION),
                 new PlanGraphRouting.Node("second", 83, 41, PlanGraphRouting.Node.STATION));
-        var edges = List.of(edge("planks", "second"), edge("sticks", "second"),
-                edge("planks", "first"), edge("sticks", "first"));
-        var links = PlanGraphRouting.route(nodes, edges, java.util.Set.copyOf(edges));
+        var edges = List.of(edge("planks", "second"), edge("sticks", "second"), edge("planks", "first"));
+        var links = PlanGraphRouting.route(nodes, edges);
         var score = PlanGraphRouting.score(nodes, links);
         assertEquals(0, score.hits()); assertEquals(0, score.contacts()); assertEquals(0, score.overlaps());
-        var labels = new ArrayList<PlanGraphRouting.Mark>();
-        for (var link : links) {
-            var mark = PlanGraphRouting.placeLabel(nodes, links, link, labels, 7);
-            assertNotNull(mark, link.toString());
-            labels.add(mark);
+        var branch = links.getFirst();
+        assertEquals(3, branch.segments().size());
+        assertNull(PlanGraphRouting.placeLabel(nodes, links, branch, List.of(), 7));
+    }
+
+    @Test void onlySimultaneousAmountsCompeteForTheSpaceBetweenParallelSpans() {
+        // 上下各有一个物品框，两条线只能共用中间的窄缝。看一个来源或去向时，不会同时看另一条独立路线。
+        // Item frames leave only the narrow strip between two wires. Independent routes never show amounts together.
+        var nodes = List.of(node("above", 0, -18), node("below", 0, 35));
+        var top = link("a", "b", segment(0, 13, 26, 13));
+        var lower = segment(0, 29, 26, 29);
+        var independent = link("c", "d", lower);
+        var slots = new PlanGraphRouting.LabelSlots(nodes, List.of(top, independent));
+        assertNotNull(slots.place(top, 7));
+        assertNotNull(slots.place(independent, 7));
+        for (var related : List.of(link("a", "d", lower), link("c", "b", lower))) {
+            slots = new PlanGraphRouting.LabelSlots(nodes, List.of(top, related));
+            assertNotNull(slots.place(top, 7));
+            assertNull(slots.place(related, 7), "Two simultaneous amounts would overlap");
         }
     }
 
@@ -151,44 +192,30 @@ class PlanGraphRoutingTest {
     }
 
     @Test void reservedLanesSeparateDenseFanInAndFanOut() {
-        verifyReservedLanes(0);
-        verifyReservedLanes(13);
-    }
-
-    private static void verifyReservedLanes(int labelWidth) {
         // 每件原料同时分给三个加工步骤。退路也必须保持每步汇流、共享出口和独立交叉断口。
         // Every material feeds three steps. The fallback must preserve merges, forks and gaps at unrelated crossings.
         var nodes = new ArrayList<PlanGraphRouting.Node>();
         var edges = new ArrayList<PlanGraphRouting.Edge>();
         var lanes = new java.util.HashMap<String, Integer>();
-        int spacing = labelWidth == 0 ? PlanGraphRouting.LANE : PlanGraphRouting.Mark.HEIGHT + 6;
-        int row = 36 + 2 * spacing;
+        int row = 36 + 2 * PlanGraphRouting.LANE;
         for (int i = 0; i < 3; i++) {
             nodes.add(node("s" + i, 0, i * row));
             int y = 3 * row + i * 36;
-            nodes.add(new PlanGraphRouting.Node("step" + i, 62 + labelWidth, y + 5, PlanGraphRouting.Node.STATION));
-            nodes.add(node("t" + i, 88 + labelWidth, y));
-            lanes.put("step" + i, 52 + labelWidth - i * 6);
+            nodes.add(new PlanGraphRouting.Node("step" + i, 62, y + 5, PlanGraphRouting.Node.STATION));
+            nodes.add(node("t" + i, 88, y));
+            lanes.put("step" + i, 52 - i * 6);
             edges.add(edge("step" + i, "t" + i));
             for (int j = 0; j < 3; j++) edges.add(edge("s" + j, "step" + i));
         }
-        var links = PlanGraphRouting.reserved(nodes, edges, lanes, spacing);
+        var links = PlanGraphRouting.reserved(nodes, edges, lanes);
         var score = PlanGraphRouting.score(nodes, links);
         assertEquals(0, score.hits()); assertEquals(0, score.contacts()); assertEquals(0, score.overlaps());
         assertTrue(score.crossings() > 0 && links.stream().anyMatch(l -> l.strokes().size() > l.segments().size()));
         assertEquals(edges, links.stream().map(link -> edge(link.source(), link.target())).toList());
         assertOrthogonal(links);
-        if (labelWidth == 0) return;
-        var labels = new ArrayList<PlanGraphRouting.Mark>();
-        for (var link : links) if (lanes.containsKey(link.target())) {
-            var mark = PlanGraphRouting.placeLabel(nodes, links, link, labels, labelWidth);
-            assertNotNull(mark, link.toString());
-            for (var other : labels)
-                assertTrue(Math.abs(mark.y() - other.y()) >= PlanGraphRouting.Mark.HEIGHT
-                        || Math.abs(mark.x() - other.x()) >= labelWidth);
-            labels.add(mark);
-        }
-        assertEquals(9, labels.size());
+        assertTrue(links.stream().anyMatch(link -> lanes.containsKey(link.target())
+                && PlanGraphRouting.placeLabel(nodes, links, link, List.of(), 13) == null),
+                "Dense lanes must not be widened to fit every amount");
     }
 
     @Test void capturedRepeaterInputsHaveOneVisibleConsumerEntry() {

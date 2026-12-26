@@ -24,6 +24,7 @@ public record PlanView(CraftingResultCode code, boolean workbench, boolean compl
         List<ItemStack> drops, List<CraftPlan.Missing> missing) {
     public static final int MAX_NODES = 256;
     public static final int MAX_MISSING = 32;
+    public static final int MAX_ESTIMATED_OUTPUT = MAX_NODES * SearchBudget.HARD_MAX_STEPS;
     private static final int MAX_ALTERNATIVE_OPTIONS = 16_384;
     private static final java.util.regex.Pattern DISPLAY_PATH = java.util.regex.Pattern.compile("0(?:\\.[0-8]){0,12}");
 
@@ -37,9 +38,28 @@ public record PlanView(CraftingResultCode code, boolean workbench, boolean compl
         missing = List.copyOf(missing);
         if (nodes.size() > MAX_NODES || operations.size() > SearchBudget.HARD_MAX_STEPS || missing.size() > MAX_MISSING)
             throw new IllegalArgumentException("Oversized plan view");
+        checkEstimates(nodes);
         for (int i = 0; i < operations.size(); i++)
             for (int origin : operations.get(i).inputOrigins())
                 if (origin < -1 || origin >= i) throw new IllegalArgumentException("Invalid display dependency");
+    }
+
+    // 一批预计产物只记在来源上。跨路径合计不能多分，也不能把不同组件的库存算作该批产物。
+    // Only the source owns the batch. References cannot overdraw it or assign stock of a different variant.
+    private static void checkEstimates(List<Node> nodes) {
+        if (nodes.stream().noneMatch(n -> n.toProduce > 0)) return;
+        var sources = new java.util.HashMap<String, Node>();
+        var allocated = new java.util.HashMap<String, Integer>();
+        for (var node : nodes)
+            if (sources.put(node.path, node) != null) throw new IllegalArgumentException("Ambiguous estimate path");
+        for (var node : nodes) {
+            if (node.toProduce == 0) continue;
+            var source = node.reference.isEmpty() ? node : sources.get(node.reference);
+            if (source == null || source.estimated.isEmpty() || !source.recipes.equals(node.recipes)
+                    || node.demandIndex(source.estimated) < 0
+                    || allocated.merge(source.path, node.toProduce, Integer::sum) > source.estimated.getCount())
+                throw new IllegalArgumentException("Invalid estimated allocation");
+        }
     }
 
     @Override public List<ItemStack> consumed() { return CraftPlan.copies(consumed); }
@@ -124,22 +144,42 @@ public record PlanView(CraftingResultCode code, boolean workbench, boolean compl
     }
 
     /** 实际输入 needs 为 AND，alternatives=true 为说明用 OR；reference 仅共享真实/假设批次的规范来源，绝非资源/执行权。
+     * estimated 只在来源记录整批预计产量，toProduce 为本路径所分的件数，不含现货；两者均不参与复核或结算。
      * needs are AND for actual inputs; alternatives=true is an explanatory OR.
      * reference identifies the canonical producing demand, for display sharing
-     * of real or hypothetical batches. It is never resource/execute authority. */
+     * of real or hypothetical batches. It is never resource/execute authority.
+     * estimated is the source's whole forecast. toProduce is this path's share excluding stock.
+     * Neither contributes to review or settlement. */
     public record Node(String path, List<ItemStack> needs, List<ItemStack> made,
-            List<ResourceLocation> recipes, boolean explanation, boolean alternatives, String reference) {
+            List<ResourceLocation> recipes, boolean explanation, boolean alternatives, String reference,
+            ItemStack estimated, int toProduce) {
         public Node {
             if (!DISPLAY_PATH.matcher(path).matches() || needs.size() > 16 || made.size() > 16 || recipes.size() > 16)
                 throw new IllegalArgumentException("Invalid display node");
             if (!reference.isEmpty() && (!DISPLAY_PATH.matcher(reference).matches() || reference.equals(path)))
                 throw new IllegalArgumentException("Invalid display reference");
+            if (!estimated.isEmpty() && (toProduce < 1 || !reference.isEmpty() || estimated.getCount() > MAX_ESTIMATED_OUTPUT))
+                throw new IllegalArgumentException("Invalid estimated production");
+            if (toProduce < 0 || toProduce > SearchBudget.HARD_MAX_STEPS || toProduce > 0
+                    && (!explanation || alternatives || path.equals("0") || needs.isEmpty() || !made.isEmpty()
+                            || recipes.size() != 1 || reference.isEmpty() && estimated.isEmpty()))
+                throw new IllegalArgumentException("Invalid estimated share");
             needs = CraftPlan.copies(needs);
             made = CraftPlan.copies(made);
             recipes = List.copyOf(recipes);
+            estimated = estimated.copy();
         }
         @Override public List<ItemStack> needs() { return CraftPlan.copies(needs); }
         @Override public List<ItemStack> made() { return CraftPlan.copies(made); }
+        @Override public ItemStack estimated() { return estimated.copy(); }
+
+        public int demandIndex(ItemStack output) {
+            for (int i = 0; i < needs.size(); i++) {
+                var need = needs.get(i);
+                if (need.getCount() >= toProduce && ItemStack.isSameItemSameComponents(need, output)) return i;
+            }
+            return -1;
+        }
     }
 
     /** 截断 OR 叶子的可选展示证据，仅来自同一冻结目录；不序列化、不作为配方知识缓存或执行/审阅授权。
@@ -303,8 +343,12 @@ public record PlanView(CraftingResultCode code, boolean workbench, boolean compl
         var projectedNodes = new ArrayList<Node>(nodes.size());
         for (var entry : nodes.entrySet()) {
             var value = entry.getValue();
+            var source = value.reference.isEmpty() ? value : nodes.get(value.reference);
+            var estimate = source.estimate();
+            int share = !estimate.isEmpty() && value.explainsSupplyFrom(source) ? value.supplied : 0;
             projectedNodes.add(new Node(entry.getKey(), value.needs, value.made, value.recipes,
-                    !value.actual, value.alternatives, value.reference));
+                    !value.actual, value.alternatives, value.reference,
+                    value == source ? estimate : ItemStack.EMPTY, share));
         }
         return new PlanView(result.code(), catalog.workbench(), true, plan == null ? 0 : plan.completedBatches(),
                 projectedNodes,
@@ -430,7 +474,11 @@ public record PlanView(CraftingResultCode code, boolean workbench, boolean compl
                     ResourceLedger.merge(source.remaining, producer.output().copyWithCount(
                             Math.multiplyExact(upstreamBatches, producer.output().getCount())));
                 }
-                takeStock(source.remaining, requirement.ingredient(), deficit);
+                var supplied = takeStock(source.remaining, requirement.ingredient(), deficit);
+                if (!supplied.isEmpty()) {
+                    if (child.supply == null) child.supply = source;
+                    if (child.supply == source) child.supplied = Math.addExact(child.supplied, deficit);
+                }
                 if (supply != null) child.reference = sourcePath;
             }
         }
@@ -553,7 +601,23 @@ public record PlanView(CraftingResultCode code, boolean workbench, boolean compl
         final List<ResourceLocation> recipes = new ArrayList<>();
         boolean actual, alternatives, fixed;
         int demanded, hypotheticalBatches;
+        MutableNode supply;
+        int supplied;
         CraftingRecipes.Entry hypothetical;
         String reference = "";
+
+        // 同一路径多次访问时，只有所有缺口都能追溯到同一来源才展示预计分配。
+        // On revisits, show a share only if the entire deficit traces back to the same source.
+        boolean explainsSupplyFrom(MutableNode source) {
+            return !actual && !alternatives && supply == source && recipes.size() == 1
+                    && recipes.equals(source.recipes) && supplied == demanded - count(available);
+        }
+
+        ItemStack estimate() {
+            if (hypothetical == null || !reference.isEmpty() || !explainsSupplyFrom(this)) return ItemStack.EMPTY;
+            var output = hypothetical.output();
+            long total = (long) output.getCount() * hypotheticalBatches;
+            return total <= MAX_ESTIMATED_OUTPUT ? output.copyWithCount((int) total) : ItemStack.EMPTY;
+        }
     }
 }

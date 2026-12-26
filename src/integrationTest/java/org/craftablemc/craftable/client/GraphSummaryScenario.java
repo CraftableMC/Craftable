@@ -17,6 +17,7 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipPositioner;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.world.item.Item;
@@ -47,10 +48,7 @@ final class GraphSummaryScenario {
         var view = PlanView.from(input, request, result, List.of(), List.of(block));
 
         // 使用独立界面，避免替换真实审阅中的草稿或授权。 / Keep the live draft and its grant untouched.
-        var constructor = CraftingPlanOverlay.class.getDeclaredConstructor(Screen.class, ResourceLocation.class,
-                boolean.class, List.class);
-        constructor.setAccessible(true);
-        var screen = constructor.newInstance(mc.screen, request.recipe(), false, List.of());
+        var screen = review(mc, request.recipe());
         var projection = CraftingPlanOverlay.class.getDeclaredField("displayedView");
         projection.setAccessible(true);
         projection.set(screen, view);
@@ -98,6 +96,15 @@ final class GraphSummaryScenario {
         screen.init(mc, 320, 240);
         require(line(screen).contains(count(5, Items.DIAMOND)) && !line(screen).contains(text("surplus_summary", "").getString())
                         && !line(screen).contains(text("overflow").getString()), "Old surplus survived a route change");
+        WorkstationStripScenario.verify(mc, screen);
+        GraphFocusScenario.verify(mc, input, projection);
+    }
+
+    static CraftingPlanOverlay review(Minecraft mc, ResourceLocation recipe) throws Exception {
+        var constructor = CraftingPlanOverlay.class.getDeclaredConstructor(Screen.class, ResourceLocation.class,
+                boolean.class, List.class);
+        constructor.setAccessible(true);
+        return constructor.newInstance(mc.screen, recipe, false, List.of());
     }
 
     static void verifyPartial(CraftingPlanOverlay screen) throws Exception {
@@ -117,6 +124,10 @@ final class GraphSummaryScenario {
     }
 
     private static String capture(Minecraft mc, CraftingPlanOverlay screen, String name, boolean hover) throws Exception {
+        return capture(mc, screen, "graph-summary-" + name, hover ? 20 : -1, screen.height - 44);
+    }
+
+    static String capture(Minecraft mc, CraftingPlanOverlay screen, String name, int mouseX, int mouseY) throws Exception {
         var window = mc.getWindow();
         var projection = new Matrix4f(RenderSystem.getProjectionMatrix());
         var sorting = RenderSystem.getVertexSorting();
@@ -127,6 +138,11 @@ final class GraphSummaryScenario {
             RenderSystem.setProjectionMatrix(new Matrix4f().setOrtho(0, window.getGuiScaledWidth(),
                     window.getGuiScaledHeight(), 0, 1000, 21000), VertexSorting.ORTHOGRAPHIC_Z);
             var graphics = new GuiGraphics(mc, mc.renderBuffers().bufferSource()) {
+                @Override public void renderTooltip(Font font, Component line, int x, int y) {
+                    tooltip.append(line.getString());
+                    super.renderTooltip(font, line, x, y);
+                }
+
                 @Override public void renderTooltip(Font font, List<FormattedCharSequence> lines,
                         ClientTooltipPositioner positioner, int x, int y) {
                     for (var line : lines) line.accept((index, style, codePoint) -> {
@@ -138,12 +154,12 @@ final class GraphSummaryScenario {
             };
             graphics.pose().translate(0, 0, -11000);
             graphics.fill(0, 0, window.getGuiScaledWidth(), window.getGuiScaledHeight(), 0xff202020);
-            screen.render(graphics, hover ? 20 : -1, screen.height - 44, 0);
+            screen.render(graphics, mouseX, mouseY, 0);
             graphics.flush();
             var directory = mc.gameDirectory.toPath().resolve("screenshots");
             java.nio.file.Files.createDirectories(directory);
             try (var pixels = Screenshot.takeScreenshot(target)) {
-                pixels.writeToFile(directory.resolve("graph-summary-" + name + ".png"));
+                pixels.writeToFile(directory.resolve(name + ".png"));
             }
             return tooltip.toString();
         } finally {

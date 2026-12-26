@@ -144,25 +144,26 @@ public final class WitnessReviewGameTests {
             var operation = view.operations().getFirst();
             String deepest = "0" + ".8".repeat(12);
             for (String path : List.of("0", "0.0", "0.8", deepest)) {
-                new PlanView.Node(path, List.of(new ItemStack(Items.OAK_LOG)), List.of(), List.of(), false, false, "");
+                new PlanView.Node(path, List.of(new ItemStack(Items.OAK_LOG)), List.of(), List.of(), false, false, "", ItemStack.EMPTY, 0);
                 new PlanView.Operation(operation.recipe(), path, operation.inputs(), operation.output(),
                         operation.remainders(), operation.inputOrigins());
             }
-            new PlanView.Node("0", List.of(), List.of(), List.of(), false, false, deepest);
+            new PlanView.Node("0", List.of(), List.of(), List.of(), false, false, deepest, ItemStack.EMPTY, 0);
             var viewIdentity = view.reviewIdentity();
             var planIdentity = fixture.plan().fingerprint();
             for (String path : List.of("", "1", "0.9", "0.00", "0.0suffix", "0.0.", "0\n", "0" + ".0".repeat(13))) {
-                rejected(() -> new PlanView.Node(path, List.of(), List.of(), List.of(), false, false, ""),
+                rejected(() -> new PlanView.Node(path, List.of(), List.of(), List.of(), false, false, "", ItemStack.EMPTY, 0),
                         "invalid node path was accepted: " + path);
                 rejected(() -> new PlanView.Operation(operation.recipe(), path, operation.inputs(), operation.output(),
                         operation.remainders(), operation.inputOrigins()), "invalid operation path was accepted: " + path);
-                if (!path.isEmpty()) rejected(() -> new PlanView.Node("0.0", List.of(), List.of(), List.of(), false, false, path),
+                if (!path.isEmpty()) rejected(() -> new PlanView.Node("0.0", List.of(), List.of(), List.of(), false, false, path, ItemStack.EMPTY, 0),
                         "invalid display reference was accepted: " + path);
                 var choices = view.choices(prepared.recipes(), PICK, path);
                 helper.assertTrue(choices.candidates().isEmpty() && !choices.truncated(), "undisplayed invalid path offered choices");
             }
-            rejected(() -> new PlanView.Node("0.0", List.of(), List.of(), List.of(), false, false, "0.0"),
+            rejected(() -> new PlanView.Node("0.0", List.of(), List.of(), List.of(), false, false, "0.0", ItemStack.EMPTY, 0),
                     "self display reference was accepted");
+            rejectInvalidEstimates();
             helper.assertValueEqual(view.reviewIdentity(), viewIdentity, "path/candidate checks changed review identity");
             helper.assertValueEqual(fixture.plan().fingerprint(), planIdentity, "display checks changed actual plan identity");
         }
@@ -186,6 +187,23 @@ public final class WitnessReviewGameTests {
             helper.assertValueEqual(inventoryIdentity(player), beforeInventory, "returned-stack display test mutated actual stock");
         }
         helper.succeed();
+    }
+
+    // 单看每条分支都用得起，还要防止共享批次被重复分配或错配到另一种物品组件。
+    // Check combined use and the exact item variant even when each individual share fits.
+    private static void rejectInvalidEstimates() {
+        var recipe = List.of(id("ingots"));
+        var gold = new ItemStack(Items.GOLD_INGOT);
+        var source = new PlanView.Node("0.0", List.of(gold.copyWithCount(8)), List.of(), recipe,
+                true, false, "", gold.copyWithCount(9), 8);
+        var extra = new PlanView.Node("0.1", List.of(gold.copyWithCount(2)), List.of(), recipe,
+                true, false, "0.0", ItemStack.EMPTY, 2);
+        rejected(() -> new PlanView(CraftingResultCode.MISSING_INGREDIENTS, true, true, 0, List.of(source, extra),
+                List.of(), List.of(), List.of(), List.of(), List.of(), List.of()), "shared estimate was overdrawn");
+        gold.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME, net.minecraft.network.chat.Component.literal("other"));
+        var different = new PlanView.Node("0.1", List.of(gold), List.of(), recipe, true, false, "0.0", ItemStack.EMPTY, 1);
+        rejected(() -> new PlanView(CraftingResultCode.MISSING_INGREDIENTS, true, true, 0, List.of(source, different),
+                List.of(), List.of(), List.of(), List.of(), List.of(), List.of()), "estimate supplied a different variant");
     }
 
     private static void exactOperationsAndCopies(GameTestHelper helper, CraftPlan plan, PlanView view) {

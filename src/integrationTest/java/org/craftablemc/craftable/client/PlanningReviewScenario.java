@@ -99,6 +99,7 @@ final class PlanningReviewScenario {
             require(states.get(BAMBOO_STICK) != CraftingResultCode.CREATED, "Bamboo candidate falsely available");
             shot("choices");
             RecipeChoiceChecks.point(1, 1);
+            WorkstationStripScenario.verifyPopup(overlay());
             // 先把画布移出默认位置。否则重新居中也可能碰巧让同一根木棍留在原处。
             // Pan away from the default position so recentering cannot accidentally keep the stick in place.
             var graph = (PlanGraphWidget) field(overlay(), "graph");

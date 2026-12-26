@@ -45,7 +45,7 @@ final class GraphFlowScenario {
         var gems = item(graph, Items.DIAMOND);
         var block = item(graph, Items.DIAMOND_BLOCK);
         require(gems.icon().getCount() == 9 && block.icon().getCount() == 1 && gems.usedFrom(block) == 1
-                        && gems.labelCount(block) == 0 && count(helmet.consumed(), Items.DIAMOND_BLOCK) == 1
+                        && count(helmet.consumed(), Items.DIAMOND_BLOCK) == 1
                         && count(helmet.surplus(), Items.DIAMOND) == 4,
                 "Helmet confused nine produced diamonds, five used and four returned");
         label(graph, gems, item(graph, Items.DIAMOND_HELMET), 5);
@@ -173,7 +173,9 @@ final class GraphFlowScenario {
         show(graph, partial, "crafter-partial");
         var first = placeholder(graph, item(graph, Items.IRON_INGOT), 5);
         var second = placeholder(graph, item(graph, Items.REDSTONE), 2);
-        require(first != second && partial.consumed().size() == 1 && count(partial.consumed(), Items.WARPED_PLANKS) == 4
+        require(first != second && item(graph, Items.IRON_INGOT).estimated.getCount() == 5
+                        && item(graph, Items.IRON_INGOT).made.isEmpty() && count(partial.surplus(), Items.IRON_INGOT) == 0
+                        && partial.consumed().size() == 1 && count(partial.consumed(), Items.WARPED_PLANKS) == 4
                         && partial.operations().size() == 1 && partial.operations().getFirst().output().is(Items.CRAFTING_TABLE),
                 "The partial crafter conflated fuel hints or charged for more than the table");
         var full = plan(input, crafter, CREATED, iron, ore, dropper, planks, new ItemStack(Items.COAL));
@@ -223,7 +225,7 @@ final class GraphFlowScenario {
 
     private static void label(PlanGraphWidget graph, Cell source, Cell target, int count) {
         String end = target.hasStation() ? target.stepId() : target.id;
-        require(target.usedFrom(source) == count && target.labelCount(source) == count
+        require(target.usedFrom(source) == count
                         && graph.labels().stream().filter(l -> l.link().source().equals(source.id)
                                 && l.link().target().equals(end) && l.count() == count).count() == 1,
                 "Expected " + count + " on " + source.id + " -> " + end + ", got " + graph.labels());

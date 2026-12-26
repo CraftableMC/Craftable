@@ -106,6 +106,24 @@ class CraftingDetailPayloadTest {
         } finally { buffer.release(); }
     }
 
+    @Test void estimatedShareIsBoundedBeforeReadingAnOutput() {
+        var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY, ConnectionType.OTHER);
+        try {
+            for (int invalid : new int[]{-1, org.craftablemc.craftable.planner.SearchBudget.HARD_MAX_STEPS + 1}) {
+                buffer.clear();
+                buffer.writeEnum(org.craftablemc.craftable.api.CraftingResultCode.MISSING_INGREDIENTS);
+                buffer.writeBoolean(true); buffer.writeBoolean(true);
+                buffer.writeVarInt(0); buffer.writeVarInt(1);
+                buffer.writeUtf("0.0");
+                buffer.writeVarInt(0); buffer.writeVarInt(0); buffer.writeVarInt(0);
+                buffer.writeBoolean(true); buffer.writeBoolean(false); buffer.writeUtf("");
+                buffer.writeVarInt(invalid);
+                assertThrows(IllegalArgumentException.class, () -> CraftingWire.view(buffer));
+                assertFalse(buffer.isReadable());
+            }
+        } finally { buffer.release(); }
+    }
+
     @Test void witnessEnvelopeRejectsOversizeAndTruncationBeforeParsing() {
         var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY, ConnectionType.OTHER);
         try {

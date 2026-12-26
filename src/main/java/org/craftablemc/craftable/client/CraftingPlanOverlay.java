@@ -45,7 +45,6 @@ import org.craftablemc.craftable.planner.PlanView;
  */
 @EventBusSubscriber(modid = Craftable.MOD_ID, value = Dist.CLIENT)
 public final class CraftingPlanOverlay extends Screen {
-    private static final int STATION_X = 20, STATION_Y = 16, STATION_SPACING = 20;
     private static CraftingPlanOverlay current;
     private enum Pane { GRAPH, COSTS, CHOICES }
     private enum Work { PREVIEW, MAXIMUM, CANDIDATE, FALLBACK, AUTHORIZE, CONFIRM }
@@ -77,7 +76,9 @@ public final class CraftingPlanOverlay extends Screen {
     private String choicePath = "";
     private final Map<ResourceLocation, CraftingResultCode> candidateStates = new java.util.HashMap<>();
     private final RecipeChoicePage choicePage = new RecipeChoicePage(this::applyCandidate, candidateStates, this::automatic);
-    private enum Press { NONE, WINDOW, NODE, CANVAS }
+    private final WorkstationStrip stations = new WorkstationStrip();
+    private int stationMask = -1;
+    private enum Press { NONE, WINDOW, STATIONS, NODE, CANVAS }
     private Press press = Press.NONE;
     private boolean dragged;
     private double pressX, pressY;
@@ -144,6 +145,7 @@ public final class CraftingPlanOverlay extends Screen {
         int available = Math.max(180, width - 28);
         int sliderWidth = available * 65 / 100;
         graph = addRenderableWidget(new PlanGraphWidget(14, 14, available, Math.max(30, height - 76), this::choose));
+        stations.resize(graph.getX(), graph.getRight());
         graph.editing(choicePath);
         if (displayedView != null) graph.show(displayedView, displayedAlternativeGroups);
         press = Press.NONE;
@@ -746,16 +748,17 @@ public final class CraftingPlanOverlay extends Screen {
         if (costLanguage != Language.getInstance()) rebuildRows();
         boolean choosing = pane == Pane.CHOICES;
         int pointer = mx;
-        if (choosing && (choicePage.over(mx, my) || press != Press.NONE)) mx = -1;
-        int stations = graph.visible ? ClientBrowsePlanner.availableWorkstations() : 0;
-        var hoveredStation = workstationAt(stations, mx, my);
+        if (press == Press.STATIONS || choosing && (choicePage.over(mx, my) || press != Press.NONE)) mx = -1;
+        boolean overStations = graph.visible && stationBar().over(mx, my);
         // 原版控件即使禁用仍会更新悬停和提示。浮窗打开后只允许查看露出的画布与清单。
         // Vanilla widgets still track hover when disabled. Only the exposed graph and material list stay interactive.
         boolean overControls = choosing && (overRefresh(mx, my) || my >= slider.getY());
-        super.render(g, hoveredStation == null && !overControls ? mx : -1, my, partialTick);
-        renderWorkstations(g, stations);
-        if (hoveredStation != null)
-            g.renderTooltip(font, text("workstation_available", hoveredStation.stack().getHoverName()), mx, my);
+        super.render(g, overStations || overControls ? -1 : mx, my, partialTick);
+        if (graph.visible) stations.render(g, mx, my);
+        if (overStations) {
+            var icon = stations.iconAt(mx, my);
+            if (!icon.isEmpty()) g.renderTooltip(font, text("workstation_available", icon.getHoverName()), mx, my);
+        }
         if (pane == Pane.COSTS) {
             g.fill(14, 14, width - 14, height - 62, 0xFF353535);
             g.enableScissor(18, 18, width - 18, height - 64);
@@ -802,30 +805,22 @@ public final class CraftingPlanOverlay extends Screen {
             g.pose().pushPose();
             g.pose().translate(0, 0, 600);
             choicePage.background(g);
-            choicePage.render(g, press == Press.CANVAS || press == Press.NODE ? Integer.MIN_VALUE : pointer, my, partialTick);
+            choicePage.render(g, press == Press.NONE || press == Press.WINDOW ? pointer : Integer.MIN_VALUE, my, partialTick);
             g.pose().popPose();
         } else queueEmbeddedTooltip();
     }
 
-    private void renderWorkstations(GuiGraphics graphics, int available) {
-        int x = STATION_X;
-        for (var icon : WorkstationIcon.ICONS) {
-            if ((available & icon.capability().bit()) == 0) continue;
-            graphics.renderItem(icon.stack(), x, STATION_Y);
-            x += STATION_SPACING;
+    // 每次绘制和命中都核对授权快照，只在可见环境变化时更新列表。
+    // Check the authorized snapshot for every render and hit test. Rebuild only when the visible environment changes.
+    WorkstationStrip stationBar() {
+        int available = ClientBrowsePlanner.availableWorkstations();
+        if (available != stationMask) {
+            stationMask = available;
+            stations.show(WorkstationIcon.ICONS.stream().filter(icon -> (available & icon.capability().bit()) != 0)
+                    .map(WorkstationIcon::stack).toList());
         }
+        return stations;
     }
-
-    // 工作站图标浮在画布边缘，紧凑界面也能保有完整的配方图空间。
-    // Keep the full graph area on compact screens by floating these indicators at the canvas edge.
-    private static WorkstationIcon workstationAt(int available, double x, double y) {
-        if (x < STATION_X - 2 || y < STATION_Y - 2 || y >= STATION_Y + 18) return null;
-        int remaining = (int) ((x - (STATION_X - 2)) / STATION_SPACING);
-        for (var icon : WorkstationIcon.ICONS)
-            if ((available & icon.capability().bit()) != 0 && remaining-- == 0) return icon;
-        return null;
-    }
-
 
     private void queueEmbeddedTooltip() {
         // 中文：提示会排到父菜单 Minecraft.screen，但 Render.Post 时父提示遍历已结束，因此嵌入层必须自行完成最终提示绘制。
@@ -897,12 +892,20 @@ public final class CraftingPlanOverlay extends Screen {
     }
 
     private boolean overCanvas(double x, double y) {
-        return graph.isMouseOver(x, y) && !overRefresh(x, y)
-                && workstationAt(ClientBrowsePlanner.availableWorkstations(), x, y) == null;
+        return graph.isMouseOver(x, y) && !overRefresh(x, y) && !stationBar().over(x, y);
     }
 
     @Override public boolean mouseScrolled(double x, double y, double dx, double dy) {
-        if (press == Press.NONE && overSummary(x, y) && (pane != Pane.CHOICES || !choicePage.over(x, y))) {
+        if (press != Press.NONE) return true;
+        if (pane == Pane.CHOICES && choicePage.over(x, y)) {
+            choicePage.mouseScrolled(x, y, dx, dy);
+            return true;
+        }
+        if (graph.visible && stationBar().over(x, y)) {
+            stations.scroll(dx, dy);
+            return true;
+        }
+        if (overSummary(x, y)) {
             firstCostLine = Math.clamp(firstCostLine - (int) Math.signum(dy), 0, Math.max(0, wrappedRows.size() - costLineLimit()));
             return true;
         }
@@ -910,9 +913,7 @@ public final class CraftingPlanOverlay extends Screen {
             scroll = Math.max(0, Math.min(Math.max(0, wrappedRows.size() * 12 - (height - 82)), scroll - (int) (dy * 24))); return true;
         }
         if (pane == Pane.CHOICES) {
-            if (press != Press.NONE) return true;
-            if (choicePage.over(x, y)) choicePage.mouseScrolled(x, y, dx, dy);
-            else if (overCanvas(x, y)) graph.mouseScrolled(x, y, dx, dy);
+            if (overCanvas(x, y)) graph.mouseScrolled(x, y, dx, dy);
             return true;
         }
         if (overRefresh(x, y)) return true;
@@ -920,6 +921,15 @@ public final class CraftingPlanOverlay extends Screen {
     }
 
     @Override public boolean mouseClicked(double x, double y, int button) {
+        if (press == Press.STATIONS) return true;
+        if (press == Press.NONE && graph.visible && (pane != Pane.CHOICES || !choicePage.over(x, y))
+                && stationBar().over(x, y)) {
+            if (button == 0) {
+                press = Press.STATIONS;
+                stations.click(x, y);
+            }
+            return true;
+        }
         if (button == 1 && pane != Pane.COSTS) {
             if (press == Press.NONE && (pane != Pane.CHOICES || !choicePage.over(x, y)) && overCanvas(x, y)) {
                 if (graph.foldAt(x, y) && pane == Pane.GRAPH) setFocused(graph);
@@ -948,7 +958,6 @@ public final class CraftingPlanOverlay extends Screen {
             if (refresh.mouseClicked(x, y, button)) setFocused(refresh);
             return true;
         }
-        if (pane == Pane.GRAPH && workstationAt(ClientBrowsePlanner.availableWorkstations(), x, y) != null) return true;
         var before = pane;
         boolean used = super.mouseClicked(x, y, button);
         if (before != pane) focusPane();
@@ -958,6 +967,7 @@ public final class CraftingPlanOverlay extends Screen {
     // 从按下到释放只交给最初的接收方。跨过窗口边缘不转交拖动，也不在松开处重新命中节点。
     // One owner from press to release. Never hand a drag across the window edge or hit-test a new node on release.
     @Override public boolean mouseDragged(double x, double y, int button, double dx, double dy) {
+        if (press == Press.STATIONS) return true;
         if (pane != Pane.CHOICES) return super.mouseDragged(x, y, button, dx, dy);
         if (button == 0) {
             if (press == Press.WINDOW) choicePage.mouseDragged(x, y, button, dx, dy);
@@ -970,6 +980,10 @@ public final class CraftingPlanOverlay extends Screen {
     }
 
     @Override public boolean mouseReleased(double x, double y, int button) {
+        if (press == Press.STATIONS) {
+            if (button == 0) press = Press.NONE;
+            return true;
+        }
         // 按住浮窗时 Esc 或重算可能先关窗。此时不能让松手位置的滑块收到一记孤立的释放。
         // Esc or replanning may close a held popup. Never send an orphan release to the slider under the cursor.
         if (pane != Pane.CHOICES) return !isDragging() || super.mouseReleased(x, y, button);

@@ -102,7 +102,8 @@ final class PlanningQuantityScenario {
             require(((CraftRequest) field(overlay(), "intent")).batches() == 6, "Slider did not choose six batches");
             require(draft().view().code() == CraftingResultCode.CREATED, "Mixed MAX is not executable");
             require((boolean) field(overlay(), "routeChanged"), "Mixed route warning missing");
-            var cells = ((PlanGraphWidget) field(overlay(), "graph")).items();
+            var graph = (PlanGraphWidget) field(overlay(), "graph");
+            var cells = graph.items();
             var materialIds = new java.util.HashSet<String>();
             boolean deviation = false;
             for (var cell : cells) {
@@ -116,8 +117,8 @@ final class PlanningQuantityScenario {
             require(materialIds.size() >= 2 && deviation, "Mixed graph missing oak/birch branches or deviation badge");
             for (int i = 0; i < cells.size(); i++) for (int j = i + 1; j < cells.size(); j++) {
                 var a = cells.get(i); var b = cells.get(j);
-                if (a.x == b.x)
-                    require(Math.abs(a.y - b.y) >= 26,
+                if (graph.x(a) == graph.x(b))
+                    require(Math.abs(graph.y(a) - graph.y(b)) >= 26,
                             "Shared mixed supplies overlap in the same column");
             }
             // 中文：混材分配不等价于固定输出需求，须查总需求与真实生产，不能按显示节点数推数量。

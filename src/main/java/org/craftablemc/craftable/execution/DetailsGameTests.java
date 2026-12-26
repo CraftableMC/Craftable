@@ -10,6 +10,7 @@ import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import net.neoforged.neoforge.network.connection.ConnectionType;
 import org.craftablemc.craftable.Craftable;
+import org.craftablemc.craftable.network.CraftingDetailPayloads;
 import org.craftablemc.craftable.planner.CraftRequest;
 import org.craftablemc.craftable.planner.PlanView;
 import org.craftablemc.craftable.planner.SearchBudget;
@@ -136,6 +137,9 @@ public final class DetailsGameTests {
             helper.assertTrue(view.nodes().stream().anyMatch(n -> n.path().equals("0") && n.explanation()),
                     "blocked root shown as actual operation");
             helper.assertValueEqual(view.operations().size(), 2, "explanation appended fake operations");
+            helper.assertTrue(view.nodes().stream().filter(n -> !n.explanation())
+                    .allMatch(n -> n.toProduce() == 0 && n.estimated().isEmpty()),
+                    "a real partial frontier also acquired an estimated supply");
             helper.assertTrue(view.nodes().stream().anyMatch(n -> !n.reference().isEmpty()),
                     "partial explanation did not share actual stick frontier");
             helper.assertTrue(view.nodes().stream().noneMatch(n -> n.recipes().stream().anyMatch(id -> id.getPath().equals("diamond_block"))),
@@ -172,9 +176,57 @@ public final class DetailsGameTests {
             var planks = birch.nodes().stream().filter(n -> n.path().equals("0.0")).findFirst().orElseThrow();
             helper.assertTrue(planks.needs().size() == 1 && planks.needs().getFirst().is(Items.BIRCH_PLANKS),
                     "changing planks recipe did not change its displayed output");
+            helper.assertTrue(ItemStack.matches(planks.estimated(), new ItemStack(Items.BIRCH_PLANKS, 4)),
+                    "the projected batch ignored the selected planks variant");
             helper.assertTrue(birch.operations().isEmpty() && birch.consumed().isEmpty()
                     && birch.code() == blocked.code(), "selection explanation became an executable plan");
         } finally { PlanningTestSupport.remove(player); }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = "minecraft", template = EMPTY)
+    public static void goldBlockSketchSharesOutputWithoutSettlingIt(GameTestHelper helper) {
+        // 八格共用一批。两件胸甲加一锭现货时，首格同时有库存和补做，不能靠分支总需求倒推产量。
+        // Eight slots share a batch. For two chestplates the first slot mixes loose gold and a top-up.
+        var player = PlanningTestSupport.player(helper);
+        var buffer = new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.buffer(),
+                player.registryAccess(), ConnectionType.OTHER);
+        try {
+            var catalog = new CraftingRecipes(player, true);
+            var split = producer(catalog, Items.GOLD_INGOT, Items.GOLD_BLOCK);
+            var root = request("golden_chestplate").recipe();
+            var pins = new java.util.TreeMap<String, ResourceLocation>();
+            catalog.find(root).requirements().forEach(r -> pins.put("0." + r.slot(), split.id()));
+            var blocked = org.craftablemc.craftable.planner.SearchResult.blocked(
+                    org.craftablemc.craftable.api.CraftingResultCode.MISSING_INGREDIENTS);
+            for (int batches : List.of(1, 2)) {
+                var req = new CraftRequest(root, batches, false, false, CraftRequest.PartialPolicy.EXPLICIT_SAFE, pins);
+                var view = PlanView.from(catalog, req, blocked, List.of(),
+                        batches == 1 ? List.of() : List.of(new ItemStack(Items.GOLD_INGOT)));
+                var draft = new CraftingService.Draft(CraftingDetailPayloads.NO_TOKEN, view, new PlanView.Choices(List.of(), false));
+                var local = CraftingDetailPayloads.boundedLocal(draft, player.registryAccess());
+                CraftingDetailPayloads.PreviewResponse.CODEC.encode(buffer, new CraftingDetailPayloads.PreviewResponse(0, 1, draft));
+                var remote = CraftingDetailPayloads.PreviewResponse.CODEC.decode(buffer).draft();
+                for (var displayed : List.of(local, remote)) {
+                    var sketch = displayed.view();
+                    var ingots = sketch.nodes().stream().filter(n -> pins.containsKey(n.path())).toList();
+                    var source = ingots.stream().filter(n -> !n.estimated().isEmpty()).findFirst().orElseThrow();
+                    source.estimated().setCount(1);
+                    helper.assertTrue(ItemStack.matches(source.estimated(), new ItemStack(Items.GOLD_INGOT, 9 * batches))
+                            && source.toProduce() == 1 && source.needs().getFirst().getCount() == batches,
+                            "whole output, loose stock and first branch allocation were conflated");
+                    helper.assertValueEqual(ingots.stream().filter(n -> n.reference().equals(source.path())
+                            && n.estimated().isEmpty() && n.toProduce() == batches).count(), 7L, "shared batch lost its allocation");
+                    helper.assertValueEqual(displayed.token(), CraftingDetailPayloads.NO_TOKEN, "a forecast authorized production");
+                    helper.assertTrue(sketch.operations().isEmpty() && sketch.consumed().isEmpty()
+                            && sketch.surplus().isEmpty() && sketch.primary().isEmpty(), "a forecast became real goods");
+                    helper.assertValueEqual(sketch.reviewIdentity(), new PlanView(sketch.code(), sketch.workbench(), true,
+                            0, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of()).reviewIdentity(),
+                            "explanatory quantities entered confirmation identity");
+                }
+                buffer.clear();
+            }
+        } finally { buffer.release(); PlanningTestSupport.remove(player); }
         helper.succeed();
     }
 

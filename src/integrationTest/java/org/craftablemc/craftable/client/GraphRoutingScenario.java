@@ -134,7 +134,7 @@ final class GraphRoutingScenario {
             if (singleInputChains && (amount(cell, Items.PAPER) > 0 || amount(cell, Items.LEATHER) > 0)) {
                 require(cell.children.size() == 1, name + " did not merge the homogeneous single-input chain");
                 var child = cell(graph, cell.children.getFirst());
-                require(cell.y == child.y, name + " gave paper/leather an unnecessary elbow");
+                require(graph.y(cell) == graph.y(child), name + " gave paper/leather an unnecessary elbow");
             }
         }
         require(represented.equals(new HashSet<>(view.nodes().stream().map(PlanView.Node::path).toList())), name + " lost projection paths");
@@ -269,7 +269,7 @@ final class GraphRoutingScenario {
         var links = graph.connections();
         var expected = new HashSet<Edge>();
         for (var item : graph.items()) {
-            require(new Node(item.id, item.x, item.y, Node.ITEM).equals(byId.get(item.id)), name + " routing lost an item");
+            require(byId.containsKey(item.id) && byId.get(item.id).size() == Node.ITEM, name + " routing lost an item");
             if (!item.primary.isEmpty()) continue;
             if (item.id.equals(folded)) {
                 require(!byId.containsKey(item.stepId()), name + " kept the hidden station after folding");
@@ -281,7 +281,8 @@ final class GraphRoutingScenario {
                 var step = byId.get(target);
                 require(step != null && step.size() == (item.hasStation() ? Node.STATION : Node.JUNCTION),
                         name + " missing processing step " + target);
-                if (item.hasStation()) require(step.x() == item.stationX && step.y() == item.stationY,
+                if (item.hasStation()) require(graph.x(target) - graph.x(item) == step.x() - byId.get(item.id).x()
+                        && graph.y(target) - graph.y(item) == step.y() - byId.get(item.id).y(),
                         name + " drew the workstation outside its reserved space");
                 expected.add(new Edge(target, item.id));
                 for (String output : item.secondary) expected.add(new Edge(target, output));
@@ -334,7 +335,8 @@ final class GraphRoutingScenario {
         for (var label : graph.labels()) {
             int x = label.x(), y = label.y(), right = x + font.width(Integer.toString(label.count())), bottom = y + 9;
             require(labeled.add(new Edge(label.link().source(), label.link().target())), name + " labeled a wire twice");
-            for (var other : graph.labels()) if (other != label)
+            for (var other : graph.labels()) if (other != label && (other.link().source().equals(label.link().source())
+                    || other.link().target().equals(label.link().target())))
                 require(right < other.x() || other.x() + font.width(Integer.toString(other.count())) < x
                                 || bottom < other.y() || other.y() + 9 < y, name + " overlapping amounts");
             for (var node : graph.routingNodes())

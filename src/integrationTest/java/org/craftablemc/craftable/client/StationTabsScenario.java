@@ -134,8 +134,8 @@ final class StationTabsScenario {
                 var graph = graph();
                 var root = graph.items().stream().filter(PlanGraphProjection.Cell::root).findFirst().orElseThrow();
                 require(root.station == STONECUTTER && root.recipes.contains(cutter), "Funded route lost its stonecutter");
-                int x = graph.x(root) - root.x + root.stationX + PlanGraphRouting.Node.STATION / 2;
-                int y = graph.y(root) - root.y + root.stationY + PlanGraphRouting.Node.STATION / 2;
+                int x = graph.x(root.stepId()) + PlanGraphRouting.Node.STATION / 2;
+                int y = graph.y(root.stepId()) + PlanGraphRouting.Node.STATION / 2;
                 require(graph.isMouseOver(x, y) && x < graph.x(root), "Stonecutter icon outside the chain or over the potion");
                 click(x, y);
                 require(overlay.choicePage().visible && overlay.choicePage().selected(cutter),
