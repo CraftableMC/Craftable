@@ -20,6 +20,7 @@ import org.craftablemc.craftable.planner.CraftRequest;
  * English: Read-only candidate review, then real full and partial confirmations.
  * Owns review identities and intermediate UI checks, not the suite lifecycle. */
 final class PlanningReviewScenario {
+    private static final ResourceLocation BAMBOO_STICK = ResourceLocation.withDefaultNamespace("stick_from_bamboo_item");
     private Object menu;
     private long serverDetails;
     private long witnessBefore, fullSearchesBefore;
@@ -30,6 +31,8 @@ final class PlanningReviewScenario {
     private int refreshedPanY;
     private boolean preferenceLifecycleVerified;
     private boolean returnedFromChoices;
+    private String editedStickPath;
+    private int stickX, stickY;
 
     String progress(Stage stage) {
         return switch (stage) {
@@ -49,8 +52,10 @@ final class PlanningReviewScenario {
 
     boolean tick(Stage stage, int age, Minecraft mc) throws Exception {
         if (stage == Stage.DIAGNOSTIC_LIFECYCLE_AND_GRAPH && ready()) {
+            RecipeChoiceChecks.point(1, 1);
             if (!DiagnosticLifecycleScenario.verify()) return false;
             GraphPresentationScenario.verify();
+            GraphStationScenario.verify();
             var draft = draft();
             require(draft.view().code() == CraftingResultCode.CREATED, "Full preview not craftable: " + draft.view().code());
             require(draft.view().operations().size() == 3, "Preview lost recursive steps");
@@ -88,15 +93,24 @@ final class PlanningReviewScenario {
         } else if (stage == Stage.CANDIDATE_NAVIGATION && age > 60 && field(overlay(), "pending") == null) {
             require(field(overlay(), "pane").toString().equals("CHOICES"), "Node click missed chooser");
             var states = (java.util.Map<?, ?>) field(overlay(), "candidateStates");
-            var bamboo = ResourceLocation.withDefaultNamespace("stick_from_bamboo_item");
-            if (!states.containsKey(bamboo)) return false;
+            if (!states.containsKey(BAMBOO_STICK)) return false;
             require(states.get(ResourceLocation.withDefaultNamespace("stick")) == CraftingResultCode.CREATED, "Usable candidate not verified globally");
-            require(states.get(bamboo) != CraftingResultCode.CREATED, "Bamboo candidate falsely available");
+            require(states.get(BAMBOO_STICK) != CraftingResultCode.CREATED, "Bamboo candidate falsely available");
             shot("choices");
             RecipeChoiceChecks.point(1, 1);
-            RecipeChoiceChecks.choose(overlay().choicePage(), bamboo);
+            // 先把画布移出默认位置。否则重新居中也可能碰巧让同一根木棍留在原处。
+            // Pan away from the default position so recentering cannot accidentally keep the stick in place.
+            var graph = (PlanGraphWidget) field(overlay(), "graph");
+            var stick = graph.items().stream().filter(c -> c.icon().is(Items.STICK)).findFirst().orElseThrow();
+            int before = graph.y(stick);
+            RecipeChoiceChecks.scroll(graph.getRight() - 4, graph.getY() + graph.getHeight() / 2, 1);
+            require(graph.y(stick) != before, "Canvas did not move before changing the stick route");
+            editedStickPath = stick.paths.getFirst();
+            stickX = graph.x(stick);
+            stickY = graph.y(stick);
+            RecipeChoiceChecks.choose(overlay().choicePage(), BAMBOO_STICK);
             var intent = (CraftRequest) field(overlay(), "intent");
-            require(intent.recipe().equals(PICK) && intent.selections().containsValue(bamboo),
+            require(intent.recipe().equals(PICK) && stick.paths.stream().allMatch(path -> BAMBOO_STICK.equals(intent.selections().get(path))),
                     "Clicking an unavailable material did not preserve its identity in the pickaxe route");
             return true;
         } else if (stage == Stage.UNAVAILABLE_PIN && !returnedFromChoices && age > 15 && draft() != null
@@ -111,6 +125,13 @@ final class PlanningReviewScenario {
             require(overlay().choicePage().visible && graph.visible && field(graph, "view") == draft().view()
                             && !((Button) field(overlay(), "create")).active,
                     "Blocked pin left the previous graph or action available behind the chooser");
+            var stick = graph.items().stream().filter(c -> c.paths.contains(editedStickPath) && c.recipes.contains(BAMBOO_STICK))
+                    .findFirst().orElseThrow(() -> new AssertionError("Missing edited bamboo stick at " + editedStickPath));
+            int size = PlanGraphRouting.Node.ITEM;
+            require(graph.x(stick) == Math.clamp(stickX, graph.getX(), graph.getRight() - size)
+                            && graph.y(stick) == Math.clamp(stickY, graph.getY(), graph.getBottom() - size),
+                    "Changing the route shifted the edited stick from " + stickX + "," + stickY
+                            + " to " + graph.x(stick) + "," + graph.y(stick));
             shot("blocked-pin");
             key(256, 0);
             require(CraftingPlanOverlay.active() && !overlay().choicePage().visible && chosen.equals(field(overlay(), "intent")),
@@ -118,8 +139,7 @@ final class PlanningReviewScenario {
             returnedFromChoices = true;
         } else if (stage == Stage.UNAVAILABLE_PIN && returnedFromChoices && ready()) {
             require(draft().view().code() != CraftingResultCode.CREATED
-                            && ((CraftRequest) field(overlay(), "intent")).selections()
-                                    .containsValue(ResourceLocation.withDefaultNamespace("stick_from_bamboo_item")),
+                            && BAMBOO_STICK.equals(((CraftRequest) field(overlay(), "intent")).selections().get(editedStickPath)),
                     "Closing the popup replaced the missing route with the most recent probe");
             key(256, 0);
             require(!CraftingPlanOverlay.active() && mc.player.containerMenu == menu && mc.screen instanceof AmbientInventoryScreen,

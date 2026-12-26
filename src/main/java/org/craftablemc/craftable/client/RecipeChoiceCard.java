@@ -36,11 +36,7 @@ final class RecipeChoiceCard {
         this.candidate = candidate;
         output = candidate.output();
         pattern = RecipeCardPattern.forCandidate(candidate);
-        station = pattern == null ? null : switch (pattern.gridSize()) {
-            case 2 -> WorkstationCapability.CRAFTING_2X2;
-            case 3 -> WorkstationCapability.CRAFTING_3X3;
-            default -> pattern.station();
-        };
+        station = pattern == null ? null : pattern.workstation();
     }
 
     PlanView.Candidate candidate() { return candidate; }

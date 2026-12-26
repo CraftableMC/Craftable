@@ -3,6 +3,7 @@ package org.craftablemc.craftable.client;
 import java.util.List;
 import javax.annotation.Nullable;
 import net.minecraft.client.Minecraft;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.Ingredient;
@@ -26,17 +27,33 @@ record RecipeCardPattern(int gridSize, int sourceWidth, List<Ingredient> ingredi
      * Resolve the synchronized recipe by ID. Water collection and brewing have distinct virtual identities. */
     @Nullable
     static RecipeCardPattern forCandidate(PlanView.Candidate candidate) {
+        return resolve(candidate.recipe(), candidate.output(), candidate.gridSize());
+    }
+
+    // 链上的需求可能只是整批中的一部分。仍须核对配方身份与产物组件，不能凭物品名挑一个工作站。
+    // A demand may use only part of a batch. Match the recipe ID and result components, never infer a station by item.
+    @Nullable
+    static RecipeCardPattern forStep(ResourceLocation id, ItemStack output) {
+        return resolve(id, output, 0);
+    }
+
+    @Nullable
+    private static RecipeCardPattern resolve(ResourceLocation id, ItemStack output, int gridSize) {
         var level = Minecraft.getInstance().level;
         if (level == null) return null;
-        var id = candidate.recipe();
         var holder = level.getRecipeManager().byKey(CraftingRecipes.nativeRecipeId(id))
                 .orElseGet(() -> VanillaBrewingRecipe.byId(id));
         if (holder == null) return null;
-        var pattern = of(holder.value(), candidate.gridSize());
-        if (pattern == null || !ItemStack.matches(holder.value().getResultItem(level.registryAccess()), candidate.output()))
-            return null;
+        var recipe = holder.value();
+        int size = gridSize;
+        if (size == 0) size = recipe.getClass() == ShapedRecipe.class || recipe.getClass() == ShapelessRecipe.class
+                ? (recipe.canCraftInDimensions(2, 2) ? 2 : 3) : 1;
+        var pattern = of(recipe, size);
+        if (pattern == null) return null;
+        var result = recipe.getResultItem(level.registryAccess());
+        if (!ItemStack.isSameItemSameComponents(result, output) || gridSize != 0 && result.getCount() != output.getCount()) return null;
         if (!CraftingRecipes.DRY_SPONGE_WITH_WATER.equals(id)) return pattern;
-        if (pattern.station != WorkstationCapability.FURNACE || !candidate.output().is(Items.SPONGE)) return null;
+        if (pattern.station != WorkstationCapability.FURNACE || !output.is(Items.SPONGE)) return null;
         var input = pattern.ingredients.getFirst();
         if (input.getItems().length != 1 || !input.getItems()[0].is(Items.WET_SPONGE)) return null;
         return new RecipeCardPattern(1, 2, List.of(input, Ingredient.of(Items.BUCKET, Items.LAVA_BUCKET)),
@@ -88,6 +105,14 @@ record RecipeCardPattern(int gridSize, int sourceWidth, List<Ingredient> ingredi
     }
 
     boolean collectsWater() { return byproduct.is(Items.WATER_BUCKET); }
+
+    WorkstationCapability workstation() {
+        return switch (gridSize) {
+            case 2 -> WorkstationCapability.CRAFTING_2X2;
+            case 3 -> WorkstationCapability.CRAFTING_3X3;
+            default -> station;
+        };
+    }
 
     @Nullable
     RecipeProcessingCost cost() { return cooking == null ? null : new RecipeProcessingCost(this); }

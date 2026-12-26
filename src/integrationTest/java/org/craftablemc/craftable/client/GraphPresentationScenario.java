@@ -2,6 +2,7 @@ package org.craftablemc.craftable.client;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import net.minecraft.core.NonNullList;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.client.Minecraft;
@@ -14,6 +15,7 @@ import net.minecraft.world.item.crafting.Ingredient;
 import net.minecraft.world.item.crafting.RecipeHolder;
 import net.minecraft.world.item.crafting.ShapelessRecipe;
 import org.craftablemc.craftable.api.CraftingResultCode;
+import org.craftablemc.craftable.client.PlanGraphProjection.Cell;
 import org.craftablemc.craftable.planner.CraftPlan;
 import org.craftablemc.craftable.planner.PlanView;
 import org.craftablemc.craftable.recipe.PlanningInput;
@@ -39,11 +41,13 @@ final class GraphPresentationScenario {
         graph.show(view);
         var root = cell(graph, "0");
         var tooltip = tooltip(graph, root);
-        require(tooltip.stream().filter(s -> s.equals(text("recipe_inputs"))).count() == 1, "Repeated input heading");
-        require(tooltip.stream().filter(s -> s.equals(text("recipe_outputs"))).count() == 1, "Repeated output heading");
-        require(tooltip.contains(amount(9, Items.DIAMOND)) && tooltip.contains(amount(6, Items.STICK))
-                && tooltip.contains(amount(3, Items.DIAMOND_PICKAXE)), "Three pickaxes lost aggregate costs/output");
-        require(tooltip.size() < 14 && tooltip.stream().noneMatch(s -> s.contains("minecraft:")), "Verbose or technical tooltip");
+        var step = stepTooltip(graph, root);
+        require(step.stream().filter(s -> s.equals(text("recipe_inputs"))).count() == 1, "Missing or repeated input heading");
+        require(step.contains(amount(9, Items.DIAMOND)) && step.contains(amount(6, Items.STICK))
+                && tooltip.contains(made(3, Items.DIAMOND_PICKAXE)), "Three pickaxes lost aggregate costs/output");
+        require(!tooltip.contains(text("recipe_inputs")) && !step.contains(text("recipe_outputs"))
+                        && java.util.stream.Stream.concat(tooltip.stream(), step.stream()).noneMatch(s -> s.contains("minecraft:")),
+                "Item and station tooltips repeated the recipe or exposed technical identifiers");
         require(view.reviewIdentity().equals(identity) && view.operations().size() == 3, "Presentation mutated the plan");
 
         // 中文：五棵独立但等价木板子树只显示一条链，仍须保留五条生产路径及其完整数量。
@@ -57,21 +61,23 @@ final class GraphPresentationScenario {
             boatNodes.add(node("0." + i + ".0", stack(Items.OAK_LOG, 1), ItemStack.EMPTY, null));
             boatOps.add(op(id("oak_planks"), "0." + i, List.of(stack(Items.OAK_LOG, 1)), stack(Items.OAK_PLANKS, 4), List.of()));
         }
+        for (int i = 0; i < 4; i++) boatOps.add(new PlanView.Operation(id("oak_boat"), "0",
+                java.util.Collections.nCopies(5, stack(Items.OAK_PLANKS, 1)), stack(Items.OAK_BOAT, 1), List.of(),
+                List.of(0, 1, 2, 3, 4)));
         var selected = new ArrayList<String>();
         graph = new PlanGraphWidget(0, 0, 400, 240, selected::addAll);
         var boat = view(boatNodes, boatOps);
         identity = boat.reviewIdentity(); graph.show(boat);
-        require(cells(graph).size() == 3, "Equivalent sibling subtrees were not merged");
+        require(graph.items().size() == 3, "Equivalent sibling subtrees were not merged");
         var planks = cell(graph, "0.0");
-        require(((List<?>) field(planks, "paths")).size() == 5, "Merged production lost demand paths");
-        require(count(planks, "needs", Items.OAK_PLANKS) == 20 && count(planks, "made", Items.OAK_PLANKS) == 20
-                && count(cell(graph, "0.0.0"), "needs", Items.OAK_LOG) == 5, "Merged quantities are not additive");
+        require(planks.paths.size() == 5, "Merged production lost demand paths");
+        require(count(planks.needs, Items.OAK_PLANKS) == 20 && count(planks.made, Items.OAK_PLANKS) == 20
+                && count(cell(graph, "0.0.0").needs, Items.OAK_LOG) == 5, "Merged quantities are not additive");
         tooltip = tooltip(graph, planks);
-        require(tooltip.contains(amount(5, Items.OAK_LOG)) && tooltip.contains(amount(20, Items.OAK_PLANKS)), "Merged costs lost batches");
-        require(tooltip.contains(text("shared", 5)) && tooltip.stream().noneMatch(s -> s.contains("不会重复") || s.contains("not counted")),
-                "Shared-node tooltip retained old explanatory prose");
-        graph.onClick((int) field(planks, "x") + (int) field(graph, "panX") + 8,
-                (int) field(planks, "y") + (int) field(graph, "panY") + 8, 0);
+        require(stepTooltip(graph, planks).contains(amount(5, Items.OAK_LOG)) && tooltip.contains(made(20, Items.OAK_PLANKS)),
+                "Merged costs lost batches");
+        require(tooltip.contains(text("shared", 5)), "Shared product lost the number of represented demands");
+        graph.onClick(graph.x(planks) + 8, graph.y(planks) + 8, 0);
         require(selected.equals(List.of("0.0", "0.1", "0.2", "0.3", "0.4")), "Click lost represented constraints");
         require(boat.reviewIdentity().equals(identity), "Merging modified reviewed operations");
 
@@ -80,40 +86,52 @@ final class GraphPresentationScenario {
         // recipe selections, components, and explanatory ORs stay distinct.
         var distinct = new ArrayList<>(boatNodes);
         distinct.set(4, node("0.1.0", stack(Items.BIRCH_LOG, 1), ItemStack.EMPTY, null));
-        graph.show(view(distinct, boatOps));
-        require(cells(graph).size() == 5, "Different input routes merged");
+        var altered = new ArrayList<>(boatOps);
+        altered.set(1, op(id("oak_planks"), "0.1", List.of(stack(Items.BIRCH_LOG, 1)), stack(Items.OAK_PLANKS, 4), List.of()));
+        graph.show(view(distinct, altered));
+        require(graph.items().size() == 5 && count(cell(graph, "0.1.0").needs, Items.BIRCH_LOG) == 1, "Different input routes merged");
         distinct = new ArrayList<>(boatNodes);
         distinct.set(3, node("0.1", stack(Items.OAK_PLANKS, 4), stack(Items.OAK_PLANKS, 4), id("alternate_planks")));
-        graph.show(view(distinct, boatOps));
-        require(cells(graph).size() == 5, "Different selected recipes merged");
+        altered.set(1, op(id("alternate_planks"), "0.1", List.of(stack(Items.OAK_LOG, 1)), stack(Items.OAK_PLANKS, 4), List.of()));
+        graph.show(view(distinct, altered));
+        require(graph.items().size() == 5 && cell(graph, "0.1").paths.equals(List.of("0.1")), "Different selected recipes merged");
         var named = stack(Items.DIAMOND, 1);
         named.set(DataComponents.CUSTOM_NAME, Component.literal("Distinct component"));
         graph.show(view(List.of(nodes.getFirst(), node("0.0", stack(Items.DIAMOND, 1), ItemStack.EMPTY, null),
                 node("0.1", named, ItemStack.EMPTY, null)), List.of()));
-        require(cells(graph).size() == 3, "Distinct components merged");
+        require(graph.items().size() == 3, "Distinct components merged");
         graph.show(view(List.of(nodes.getFirst(), node("0.0", stack(Items.DIAMOND, 1), ItemStack.EMPTY, null),
                 new PlanView.Node("0.1", List.of(stack(Items.DIAMOND, 1)), List.of(), List.of(), true, true, "")), List.of()));
-        require(cells(graph).size() == 3, "Explanatory OR merged with actual input");
+        require(graph.items().size() == 3, "Explanatory OR merged with actual input");
 
         var stick = id("stick");
-        graph.show(view(List.of(nodes.getFirst(), node("0.0", stack(Items.STICK, 2), stack(Items.STICK, 4), stick),
+        graph.show(view(List.of(node("0", stack(Items.DIAMOND_PICKAXE, 1), stack(Items.DIAMOND_PICKAXE, 1), pick),
+                node("0.0", stack(Items.STICK, 2), stack(Items.STICK, 4), stick),
                 node("0.0.0", stack(Items.OAK_PLANKS, 2), ItemStack.EMPTY, null),
                 new PlanView.Node("0.1", List.of(stack(Items.STICK, 2)), List.of(), List.of(), false, false, "0.0")),
                 List.of(op(stick, "0.0", List.of(stack(Items.OAK_PLANKS, 2)), stack(Items.STICK, 4), List.of()),
                         new PlanView.Operation(pick, "0", List.of(stack(Items.STICK, 2), stack(Items.STICK, 2)),
                                 stack(Items.DIAMOND_PICKAXE, 1), List.of(), List.of(0, 0)))));
-        require(cells(graph).size() == 3 && count(cell(graph, "0.0"), "made", Items.STICK) == 4
-                && count(cell(graph, "0.0"), "needs", Items.STICK) == 4
-                && field(cell(graph, "0.0"), "paths").equals(List.of("0.0", "0.1")),
+        require(graph.items().size() == 3 && count(cell(graph, "0.0").made, Items.STICK) == 4
+                && count(cell(graph, "0.0").needs, Items.STICK) == 4
+                && cell(graph, "0.0").paths.equals(List.of("0.0", "0.1")),
                 "Same-batch reference duplicated production");
 
         var bucketOps = List.of(op(id("cake"), "0", List.of(stack(Items.MILK_BUCKET, 3)), stack(Items.CAKE, 1),
                 List.of(stack(Items.BUCKET, 3))), op(id("cake"), "0", List.of(stack(Items.MILK_BUCKET, 3)),
                 stack(Items.CAKE, 1), List.of(stack(Items.BUCKET, 3))));
-        graph.show(view(List.of(node("0", stack(Items.CAKE, 2), stack(Items.CAKE, 2), id("cake"))), bucketOps));
-        tooltip = tooltip(graph, cell(graph, "0"));
-        require(tooltip.contains(amount(6, Items.MILK_BUCKET)) && tooltip.contains(amount(2, Items.CAKE))
-                && tooltip.contains(amount(6, Items.BUCKET)), "Aggregate remainders lost quantities");
+        graph.show(view(List.of(node("0", stack(Items.CAKE, 2), stack(Items.CAKE, 2), id("cake")),
+                node("0.0", stack(Items.MILK_BUCKET, 6), ItemStack.EMPTY, null)), bucketOps));
+        var cake = cell(graph, "0");
+        step = stepTooltip(graph, cake);
+        require(step.contains(amount(6, Items.MILK_BUCKET)) && tooltip(graph, cake).contains(made(2, Items.CAKE))
+                && step.contains(amount(6, Items.BUCKET)), "Aggregate remainders lost quantities");
+        require(cake.secondary.size() == 1 && cake.operations.size() == 2, "Cake lost a batch or duplicated the bucket output");
+        var buckets = cell(graph, cake.secondary.getFirst());
+        require(buckets.primary.equals(cake.id) && buckets.operations.isEmpty() && count(buckets.made, Items.BUCKET) == 6,
+                "Returned buckets acquired a separate operation or lost their count");
+        GraphRoutingScenario.verifyGeometry(graph, "cake-returns");
+        verifyReusedContainer();
         verifyMissingLeaves();
         verifyAlternativeEvidenceBudget();
         RecipeCardScenario.verify();
@@ -125,8 +143,42 @@ final class GraphPresentationScenario {
         System.out.println("GRAPH_PRESENTATION PASS batchTotals=3 siblingPaths=5 missingGold=3 candidateInputs=3+2 tooltipRows/noLF/chestOR=8 selectedWood/rawLeaf/siblingExplanation=preserved");
     }
 
+    // 同一根配方的第二批消耗第一批的返还物。把两步合并会产生自环，只从首批遍历又会漏掉第二批。
+    // A second root batch spends the first batch's return. Merging creates a cycle and walking only the first loses the second.
+    private static void verifyReusedContainer() {
+        var recipe = ResourceLocation.fromNamespaceAndPath("craftable_test", "reuse_bucket");
+        var nodes = List.of(node("0", stack(Items.STONE, 2), stack(Items.STONE, 2), recipe),
+                node("0.0", stack(Items.LAVA_BUCKET, 2), ItemStack.EMPTY, null),
+                node("0.1", stack(Items.BUCKET, 2), ItemStack.EMPTY, null));
+        var inputs = List.of(stack(Items.LAVA_BUCKET, 1), stack(Items.BUCKET, 1));
+        var returns = List.of(stack(Items.BUCKET, 1));
+        var operations = List.of(op(recipe, "0", inputs, stack(Items.STONE, 1), returns),
+                new PlanView.Operation(recipe, "0", inputs, stack(Items.STONE, 1), returns, List.of(-1, 0)));
+        var view = new PlanView(CraftingResultCode.CREATED, true, true, 2, nodes, operations,
+                List.of(stack(Items.LAVA_BUCKET, 2), stack(Items.BUCKET, 1)), List.of(stack(Items.STONE, 2)),
+                returns, List.of(), List.of());
+        var reviewed = view.reviewIdentity();
+        var graph = new PlanGraphWidget(0, 0, 480, 320, ignored -> {});
+        graph.show(view);
+        var steps = graph.items().stream().filter(c -> !c.operations.isEmpty()).toList();
+        require(steps.size() == 2 && steps.stream().allMatch(c -> c.paths.equals(List.of("0")) && c.station == null
+                        && count(c.needs, Items.STONE) == 1 && count(c.made, Items.STONE) == 1 && c.secondary.size() == 1),
+                "The second root batch disappeared, merged into its own supplier, or acquired a guessed station");
+        var first = steps.stream().filter(c -> c.operations.equals(List.of(0))).findFirst().orElseThrow();
+        var second = steps.stream().filter(c -> c.operations.equals(List.of(1))).findFirst().orElseThrow();
+        var reused = cell(graph, first.secondary.getFirst());
+        var left = cell(graph, second.secondary.getFirst());
+        require(second.children.contains(reused.id) && !first.children.contains(reused.id)
+                        && count(reused.made, Items.BUCKET) == 1 && count(reused.needs, Items.BUCKET) == 1
+                        && count(left.made, Items.BUCKET) == 1 && left.needs.isEmpty(),
+                "Reused container did not come from the previous batch or was also counted as spare");
+        require(graph.items().stream().filter(c -> c.made.isEmpty()).mapToInt(c -> count(c.needs, Items.BUCKET)).sum() == 1
+                        && reviewed.equals(view.reviewIdentity()), "A returned container was charged as another inventory input");
+        GraphRoutingScenario.verifyGeometry(graph, "reused-container");
+    }
+
     static void verifyPlayerWording() {
-        var language = net.minecraft.client.Minecraft.getInstance().options.languageCode;
+        var language = Minecraft.getInstance().options.languageCode;
         if (language.equals("zh_cn") || language.equals("en_us")) {
             var expected = language.equals("zh_cn")
                     ? List.of("所需材料", "消耗材料", "合成物品", "返还物品", "剩余物品")
@@ -157,13 +209,12 @@ final class GraphPresentationScenario {
         var graph = new PlanGraphWidget(0, 0, 400, 240, selected::addAll);
         graph.show(view);
         var gold = cell(graph, "0.0");
-        require(cells(graph).size() == 3 && count(gold, "needs", Items.GOLD_INGOT) == 3,
+        require(graph.items().size() == 3 && count(gold.needs, Items.GOLD_INGOT) == 3,
                 "Three identical missing ingots did not merge into count 3");
-        require(field(gold, "paths").equals(List.of("0.0", "0.1", "0.2")), "Missing leaf merge lost real demand paths");
+        require(gold.paths.equals(List.of("0.0", "0.1", "0.2")), "Missing leaf merge lost real demand paths");
         require(tooltip(graph, gold).contains(text("need", 3, new ItemStack(Items.GOLD_INGOT).getHoverName()))
                 && !tooltip(graph, gold).contains(text("or")), "Fixed missing leaf tooltip is still presented as an OR");
-        graph.onClick((int) field(gold, "x") + (int) field(graph, "panX") + 8,
-                (int) field(gold, "y") + (int) field(graph, "panY") + 8, 0);
+        graph.onClick(graph.x(gold) + 8, graph.y(gold) + 8, 0);
         require(selected.equals(List.of("0.0", "0.1", "0.2")), "Missing leaf click lost constraints");
         require(view.reviewIdentity().equals(identity) && view.nodes().size() == 5
                 && view.nodes().get(1).needs().getFirst().getCount() == 1, "Display merge rewrote true requirements");
@@ -171,28 +222,28 @@ final class GraphPresentationScenario {
         var or = List.of(stack(Items.GOLD_INGOT, 1), stack(Items.IRON_INGOT, 1));
         graph.show(view(List.of(root, new PlanView.Node("0.0", or, List.of(), List.of(), true, true, ""),
                 new PlanView.Node("0.1", or, List.of(), List.of(), true, true, "")), List.of()));
-        require(cells(graph).size() == 2 && count(cell(graph, "0.0"), "needs", Items.GOLD_INGOT) == 2
-                && count(cell(graph, "0.0"), "needs", Items.IRON_INGOT) == 2
+        require(graph.items().size() == 2 && count(cell(graph, "0.0").needs, Items.GOLD_INGOT) == 2
+                && count(cell(graph, "0.0").needs, Items.IRON_INGOT) == 2
                 && tooltip(graph, cell(graph, "0.0")).contains(text("or")), "Identical OR slots lost quantity or alternative semantics");
         graph.show(view(List.of(root, new PlanView.Node("0.0", or, List.of(), List.of(), true, true, ""),
                 new PlanView.Node("0.1", List.of(stack(Items.GOLD_INGOT, 1), stack(Items.COPPER_INGOT, 1)),
                         List.of(), List.of(), true, true, "")), List.of()));
-        require(cells(graph).size() == 3, "Different OR sets were merged");
+        require(graph.items().size() == 3, "Different OR sets were merged");
         graph.show(view(List.of(root,
                 new PlanView.Node("0.0", List.of(stack(Items.GOLD_INGOT, 1)), List.of(), List.of(id("gold_ingot_from_nuggets")), true, true, ""),
                 new PlanView.Node("0.1", List.of(stack(Items.GOLD_INGOT, 1)), List.of(), List.of(id("gold_ingot_from_nuggets")), true, true, ""),
                 missing("0.0.0", Items.GOLD_NUGGET), missing("0.1.0", Items.GOLD_NUGGET)), List.of()));
-        require(cells(graph).size() == 5, "Explanation subrecipes or leaves under different parents were merged");
+        require(graph.items().size() == 5, "Explanation subrecipes or leaves under different parents were merged");
         graph.show(view(List.of(root, missing("0.0", Items.GOLD_INGOT), missing("0.1", Items.GOLD_INGOT),
                 new PlanView.Node("0.2", List.of(stack(Items.GOLD_INGOT, 1)), List.of(), List.of(), true, true, "0.0")), List.of()));
-        require(cells(graph).size() == 2 && count(cell(graph, "0.0"), "needs", Items.GOLD_INGOT) == 3
-                && field(cell(graph, "0.0"), "paths").equals(List.of("0.0", "0.1", "0.2")),
+        require(graph.items().size() == 2 && count(cell(graph, "0.0").needs, Items.GOLD_INGOT) == 3
+                && cell(graph, "0.0").paths.equals(List.of("0.0", "0.1", "0.2")),
                 "Equivalent sibling leaves lost quantities or paths");
         var named = stack(Items.GOLD_INGOT, 1);
         named.set(DataComponents.CUSTOM_NAME, Component.literal("Distinct missing component"));
         graph.show(view(List.of(root, missing("0.0", Items.GOLD_INGOT),
                 new PlanView.Node("0.1", List.of(named), List.of(), List.of(), true, true, "")), List.of()));
-        require(cells(graph).size() == 3, "Missing items with different components were merged");
+        require(graph.items().size() == 3, "Missing items with different components were merged");
 
         // 中文：相同显示前缀不证明完整 Ingredient 集合相同；当前服务端返回的投影不附完整集合身份，仍须保留截断保护，即使本地原木 OR 已可合并。
         // Equal displayed prefixes are not proof of equal complete Ingredient
@@ -206,16 +257,16 @@ final class GraphPresentationScenario {
         var prefixOnly = view(List.of(root, new PlanView.Node("0.0", truncated, List.of(), List.of(), true, true, ""),
                 new PlanView.Node("0.1", truncated, List.of(), List.of(), true, true, "")), List.of());
         graph.show(prefixOnly);
-        require(cells(graph).size() == 3, "Equal truncated prefixes invented complete OR equality");
+        require(graph.items().size() == 3, "Equal truncated prefixes invented complete OR equality");
         var fullOak = new ArrayList<>(truncated); fullOak.add(stack(Items.STRIPPED_OAK_LOG, 1));
         var fullBirch = new ArrayList<>(truncated); fullBirch.add(stack(Items.STRIPPED_BIRCH_LOG, 1));
-        var oakIdentity = java.util.Set.copyOf(org.craftablemc.craftable.planner.CraftPlan.stackKeys(fullOak));
-        var birchIdentity = java.util.Set.copyOf(org.craftablemc.craftable.planner.CraftPlan.stackKeys(fullBirch));
+        var oakIdentity = Set.copyOf(CraftPlan.stackKeys(fullOak));
+        var birchIdentity = Set.copyOf(CraftPlan.stackKeys(fullBirch));
         graph.show(prefixOnly, java.util.Map.of("0.0", oakIdentity, "0.1", birchIdentity));
-        require(cells(graph).size() == 3, "Different complete OR identities merged because their first sixteen icons matched");
+        require(graph.items().size() == 3, "Different complete OR identities merged because their first sixteen icons matched");
         graph.show(prefixOnly, java.util.Map.of("0.0", oakIdentity, "0.1", oakIdentity));
-        require(cells(graph).size() == 2 && ((List<?>) field(cell(graph, "0.0"), "paths")).size() == 2
-                && ((List<?>) field(cell(graph, "0.0"), "needs")).stream().allMatch(s -> ((ItemStack) s).getCount() == 2),
+        require(graph.items().size() == 2 && cell(graph, "0.0").paths.size() == 2
+                && cell(graph, "0.0").needs.stream().allMatch(s -> s.getCount() == 2),
                 "Equal complete OR evidence did not retain two independent demands");
     }
 
@@ -238,7 +289,7 @@ final class GraphPresentationScenario {
                             NonNullList.of(Ingredient.EMPTY, Ingredient.of(options)))));
         }
         var catalog = new PlanningInput.Catalog();
-        var mc = net.minecraft.client.Minecraft.getInstance();
+        var mc = Minecraft.getInstance();
         catalog.observe(new Object(), new Object(), recipes, mc.level.registryAccess());
         catalog.advance(Long.MAX_VALUE / 2);
         require(catalog.state() == PlanningInput.Catalog.State.READY, "Alternative budget fixture catalog did not finish");
@@ -296,12 +347,11 @@ final class GraphPresentationScenario {
         var graph = new PlanGraphWidget(0, 0, 400, 240, selected::addAll);
         var identity = boat.reviewIdentity();
         graph.show(boat);
-        require(cells(graph).size() == 3 && count(cell(graph, "0.0"), "needs", Items.OAK_PLANKS) == 5
-                && count(cell(graph, "0.0.0"), "needs", Items.OAK_LOG) == 2,
+        require(graph.items().size() == 3 && count(cell(graph, "0.0").needs, Items.OAK_PLANKS) == 5
+                && count(cell(graph, "0.0.0").needs, Items.OAK_LOG) == 2,
                 "Merged plank demands lost quantity or duplicated logs");
         var planks = cell(graph, "0.0");
-        graph.onClick((int) field(planks, "x") + (int) field(graph, "panX") + 8,
-                (int) field(planks, "y") + (int) field(graph, "panY") + 8, 0);
+        graph.onClick(graph.x(planks) + 8, graph.y(planks) + 8, 0);
         require(selected.equals(boat.nodes().stream().filter(n -> n.needs().size() == 1
                         && n.needs().getFirst().is(Items.OAK_PLANKS)).map(PlanView.Node::path).toList())
                 && selected.size() == 5 && boat.reviewIdentity().equals(identity) && boat.operations().isEmpty()
@@ -320,9 +370,9 @@ final class GraphPresentationScenario {
                 .allMatch(n -> !n.alternatives() && n.needs().size() == 1 && n.needs().getFirst().is(Items.BIRCH_PLANKS)),
                 "Pinned birch recipe retained the first oak candidate icon");
         graph.show(birch);
-        require(cells(graph).size() == 3 && count(cell(graph, "0.0"), "needs", Items.BIRCH_PLANKS) == 2
-                && ((List<?>) field(cell(graph, "0.0"), "paths")).size() == 2
-                && count(cell(graph, "0.0.0"), "needs", Items.BIRCH_LOG) == 1,
+        require(graph.items().size() == 3 && count(cell(graph, "0.0").needs, Items.BIRCH_PLANKS) == 2
+                && cell(graph, "0.0").paths.size() == 2
+                && count(cell(graph, "0.0.0").needs, Items.BIRCH_LOG) == 1,
                 "Equivalent pinned birch demands lost selection paths or rounded the log twice");
         // 中文：不改正在显示的详情；夹具复用其不可变归一化目录，不另建索引或伪造授权。
         // Leave the live detail untouched: fixtures consume its immutable
@@ -380,15 +430,33 @@ final class GraphPresentationScenario {
                     && real.reviewIdentity().equals(realIdentity),
                     "Shared real geometry hid the block cost or surplus");
             if (item == Items.REDSTONE) {
-                @SuppressWarnings("unchecked") var collapsed = (java.util.Set<String>) field(graph, "collapsed");
-                String torch = real.nodes().stream().filter(n -> n.needs().stream().anyMatch(s -> s.is(Items.REDSTONE_TORCH)))
-                        .findFirst().orElseThrow().path();
-                int pan = (int) field(graph, "panY");
-                collapsed.add(torch); graph.show(real);
-                int dust = 0;
-                for (var c : cells(graph)) if (count(c, "needs", item) > 0) dust++;
-                require(dust == 1 && (int) field(graph, "panY") == pan, "Collapse lost visible dust or reset the view");
-                collapsed.clear(); graph.show(real); selected.clear();
+                var torch = onlyNeed(graph, Items.REDSTONE_TORCH);
+                var stick = onlyNeed(graph, Items.STICK);
+                var dust = onlyNeed(graph, Items.REDSTONE);
+                var stone = onlyNeed(graph, Items.STONE);
+                var product = cell(graph, "0");
+                // 沿着火把向前找材料、向后找成品。不能走到成品后再回头点亮无关的石头。
+                // Follow the torch upstream and downstream independently. Never walk back through the result to light sibling inputs.
+                var lit = graph.highlight(torch.id);
+                require(lit.containsAll(List.of(stick.id, dust.id, onlyNeed(graph, Items.REDSTONE_BLOCK).id, product.id))
+                                && !lit.contains(stone.id),
+                        "Torch highlight lost an ancestor or crossed into a sibling input");
+                var direct = graph.connections().stream().filter(e -> e.source().equals(dust.id)
+                        && e.target().equals(product.stepId())).findFirst().orElseThrow();
+                require(!graph.lit(direct), "The direct dust branch bypasses the torch");
+                var work = graph.highlight(product.stepId());
+                require(graph.lit(direct) && work.containsAll(List.of(product.id, product.stepId(), torch.id, dust.id, stone.id))
+                                && !work.contains(stick.id) && !work.contains(onlyNeed(graph, Items.REDSTONE_BLOCK).id),
+                        "Workstation highlight escaped its direct inputs");
+                capture(graph, "repeater-focus-torch", torch.id);
+                capture(graph, "repeater-focus-table", product.stepId());
+                selected.clear();
+                require(graph.foldAt(graph.x(torch) + 8, graph.y(torch) + 8), "Torch did not fold on right click");
+                require(graph.items().stream().noneMatch(c -> count(c.needs, Items.STICK) > 0)
+                                && count(onlyNeed(graph, item).needs, item) == 3 && selected.isEmpty(),
+                        "Collapse hid shared dust, kept an exclusive input, or selected a recipe");
+                require(graph.keyPressed(org.lwjgl.glfw.GLFW.GLFW_KEY_SPACE, 0, 0) && selected.isEmpty(),
+                        "Keyboard did not reopen the right-clicked branch");
                 verifySharedGeometry(graph, real, item, block, selected);
             }
         }
@@ -406,85 +474,43 @@ final class GraphPresentationScenario {
                 "Different pinned recipes shared a hypothetical batch");
         var graph = new PlanGraphWidget(0, 0, 480, 400, ignored -> {});
         graph.show(view);
-        require(cells(graph).stream().filter(c -> {
-            try { return count(c, "needs", Items.OAK_PLANKS) + count(c, "needs", Items.BIRCH_PLANKS) > 0; }
-            catch (Exception e) { throw new RuntimeException(e); }
-        }).count() == 2, "Different pinned routes merged in display");
-        System.out.println("SHARED_BATCHES PASS diamond/repeater missing+real block=1 surplus=6 siblingMerge/crossParent/softAlignment/collapse pinSplit");
+        require(onlyNeed(graph, Items.OAK_PLANKS) != onlyNeed(graph, Items.BIRCH_PLANKS), "Different pinned routes merged in display");
+        System.out.println("SHARED_BATCHES PASS diamond/repeater missing+real block=1 surplus=6 fanout/highlight/collapse pinSplit");
+    }
+
+    private static Cell onlyNeed(PlanGraphWidget graph, net.minecraft.world.item.Item item) {
+        var matches = graph.items().stream().filter(c -> count(c.needs, item) > 0).toList();
+        require(matches.size() == 1, "Expected one display source for " + item + ", got " + matches.size());
+        return matches.getFirst();
     }
 
     private static void verifySharedGeometry(PlanGraphWidget graph, PlanView view, net.minecraft.world.item.Item item,
-            net.minecraft.world.item.Item block, List<String> selected) throws Exception {
-        var demands = view.nodes().stream().filter(n -> n.needs().size() == 1 && n.needs().getFirst().is(item)).toList();
+            net.minecraft.world.item.Item block, List<String> selected) {
+        var demands = view.nodes().stream().filter(n -> n.needs().size() == 1 && n.needs().getFirst().is(item))
+                .map(PlanView.Node::path).collect(java.util.stream.Collectors.toSet());
         require(demands.size() == 3, "Three independent demands disappeared");
-        var displayed = new ArrayList<Object>();
-        for (var c : cells(graph)) if (count(c, "needs", item) > 0) displayed.add(c);
-        require(displayed.size() == (item == Items.DIAMOND ? 1 : 2), "Wrong same-parent demand aggregation");
-        var paths = new java.util.HashSet<String>();
-        int quantity = 0;
-        for (var c : displayed) {
-            var represented = (List<?>) field(c, "paths");
-            var owners = new java.util.HashSet<String>();
-            for (var p : represented) {
-                String path = (String) p;
-                require(paths.add(path), "Demand path represented twice");
-                owners.add(path.substring(0, path.lastIndexOf('.')));
-            }
-            // 中文：两火把父节点合并后红石需求才成为同级；根的直接需求不能混入此组。
-            // Redstone demands become siblings only after their two torch
-            // parents merge. The direct root demand must never join them.
-            require(owners.size() == 1 || item == Items.REDSTONE && owners.stream().noneMatch("0"::equals),
-                    "Merged unrelated parents");
-            quantity += count(c, "needs", item);
-            int before = selected.size();
-            graph.onClick((int) field(c, "x") + (int) field(graph, "panX") + 8,
-                    (int) field(c, "y") + (int) field(graph, "panY") + 8, 0);
-            require(selected.subList(before, selected.size()).equals(represented), "Merged click lost original constraints");
-        }
-        require(quantity == 3 && paths.equals(new java.util.HashSet<>(demands.stream().map(PlanView.Node::path).toList())),
-                "Display aggregation lost true demands");
+        var shared = onlyNeed(graph, item);
+        require(count(shared.needs, item) == 3 && Set.copyOf(shared.paths).equals(demands) && shared.paths.size() == 3,
+                "Shared output lost or duplicated a demand");
+        var supply = onlyNeed(graph, block);
+        require(count(supply.needs, block) == 1 && shared.children.equals(List.of(supply.id)),
+                "Shared product no longer comes from a single block");
+        boolean actual = !view.operations().isEmpty();
+        require(count(shared.made, item) == (actual ? 9 : 0) && shared.operations.size() == (actual ? 1 : 0),
+                "A shared batch was repeated or an explanatory batch was charged");
+        require(tooltip(graph, shared).contains(text("extra_count", 6)) == actual,
+                "Surplus should be shown only when the reviewed operation leaves six items");
+        graph.onClick(graph.x(shared) + 8, graph.y(shared) + 8, 0);
+        require(selected.equals(shared.paths), "Click lost shared constraints");
+        var consumers = graph.items().stream().filter(c -> c.children.contains(shared.id))
+                .map(c -> c.id).collect(java.util.stream.Collectors.toSet());
         if (item == Items.REDSTONE) {
-            var two = count(displayed.get(0), "needs", item) == 2 ? displayed.get(0) : displayed.get(1);
-            var one = two == displayed.get(0) ? displayed.get(1) : displayed.get(0);
-            require(field(two, "x").equals(field(one, "x")) && (int) field(one, "y") - (int) field(two, "y") == 40,
-                    "Shared dust was not adjacent/aligned: " + field(two, "x") + "," + field(two, "y")
-                            + " / " + field(one, "x") + "," + field(one, "y"));
-            for (var c : cells(graph)) if (count(c, "needs", Items.STICK) > 0)
-                require(field(c, "x").equals(field(two, "x")) && (int) field(c, "y") < (int) field(two, "y"),
-                        "Stick did not move above the adjacent dust demands");
-            int torches = 0;
-            for (var c : cells(graph)) if (count(c, "needs", Items.REDSTONE_TORCH) > 0) {
-                torches++;
-                require(count(c, "needs", Items.REDSTONE_TORCH) == 2 && ((List<?>) field(c, "paths")).size() == 2,
-                        "Two torches were not merged with all selection paths");
-            }
-            require(torches == 1, "Duplicate torch nodes");
-        }
-        int total = 0;
-        for (var cell : cells(graph)) {
-            total += count(cell, "needs", block);
-            for (var child : (List<?>) field(cell, "children"))
-                require((int) field(cell(graph, (String) child), "x") < (int) field(cell, "x"), "Shared edge points backwards");
-        }
-        require(total == 1, "Block source was drawn more than once");
-        var all = cells(graph);
-        for (int i = 0; i < all.size(); i++) for (int j = i + 1; j < all.size(); j++) {
-            var a = all.get(i); var b = all.get(j);
-            if (field(a, "x").equals(field(b, "x")))
-                require(Math.abs((int) field(a, "y") - (int) field(b, "y")) >= 26, "Shared source overlaps another material");
-        }
-        for (var link : (List<?>) field(graph, "connections")) for (var segment : (List<?>) field(link, "segments")) {
-            int x1 = (int) field(segment, "x1"), x2 = (int) field(segment, "x2");
-            int y1 = (int) field(segment, "y1"), y2 = (int) field(segment, "y2");
-            require(x1 == x2 || y1 == y2, "Non-orthogonal connection");
-            for (var c : all) {
-                if (field(c, "id").equals(field(link, "source")) || field(c, "id").equals(field(link, "target"))) continue;
-                int x = (int) field(c, "x"), y = (int) field(c, "y");
-                require(Math.max(x1, x2) < x || Math.min(x1, x2) > x + 25
-                        || Math.max(y1, y2) < y || Math.min(y1, y2) > y + 25,
-                        "Connection crosses unrelated ingredient " + field(c, "id"));
-            }
-        }
+            var torch = onlyNeed(graph, Items.REDSTONE_TORCH);
+            require(count(torch.needs, Items.REDSTONE_TORCH) == 2 && torch.paths.size() == 2
+                            && consumers.equals(Set.of(torch.id, "0")),
+                    "Shared dust must feed both torches and the repeater");
+        } else require(consumers.equals(Set.of("0")), "Diamonds acquired an unrelated consumer");
+        GraphRoutingScenario.verifyGeometry(graph, "shared-" + item);
     }
 
     private static void verifyAlignmentBoundaries() throws Exception {
@@ -501,21 +527,21 @@ final class GraphPresentationScenario {
                 node("0.2", stack(Items.STONE, 3), ItemStack.EMPTY, null)));
         var graph = new PlanGraphWidget(0, 0, 480, 400, ignored -> {});
         graph.show(view(nodes, List.of()));
-        require(field(cell(graph, "0.0.0"), "x").equals(field(cell(graph, "0.1"), "x")), "Simple fixture did not align");
+        verifySharedOutput(graph, "0.0.0", "0.1", Items.REDSTONE);
         var distinct = new ArrayList<>(nodes);
         distinct.set(5, new PlanView.Node("0.1", List.of(stack(Items.REDSTONE, 1)), List.of(),
                 List.of(id("other_redstone")), false, false, "0.0.0"));
         graph.show(view(distinct, List.of()));
-        require(!field(cell(graph, "0.0.0"), "x").equals(field(cell(graph, "0.1"), "x")), "Different recipes were soft-aligned");
+        require(cell(graph, "0.0.0") != cell(graph, "0.1"), "Different recipes shared a producer");
         var named = stack(Items.REDSTONE, 1);
         named.set(DataComponents.CUSTOM_NAME, Component.literal("Distinct dust"));
         distinct.set(5, new PlanView.Node("0.1", List.of(named), List.of(), List.of(), false, false, "0.0.0"));
         graph.show(view(distinct, List.of()));
-        require(!field(cell(graph, "0.0.0"), "x").equals(field(cell(graph, "0.1"), "x")), "Different components were soft-aligned");
+        require(cell(graph, "0.0.0") != cell(graph, "0.1"), "Different components shared a producer");
         distinct.set(5, node("0.1", stack(Items.REDSTONE, 1), stack(Items.REDSTONE, 9), id("redstone_from_block")));
         distinct.add(node("0.1.0", stack(Items.REDSTONE_BLOCK, 1), ItemStack.EMPTY, null));
         graph.show(view(distinct, List.of()));
-        require(!field(cell(graph, "0.0.0"), "x").equals(field(cell(graph, "0.1"), "x")), "Equal icons invented shared supply");
+        require(cell(graph, "0.0.0") != cell(graph, "0.1"), "Equal icons invented shared supply");
 
         var multiple = new ArrayList<>(nodes);
         multiple.add(node("0.3", stack(Items.DIAMOND_PICKAXE, 1), ItemStack.EMPTY, id("diamond_pickaxe")));
@@ -524,11 +550,8 @@ final class GraphPresentationScenario {
         multiple.add(new PlanView.Node("0.4", List.of(stack(Items.DIAMOND, 1)), List.of(), List.of(), false, false, "0.3.0"));
         graph.show(view(multiple, List.of()));
         verifyRoutingSafety(graph);
-        require(count(cell(graph, "0.0.0"), "needs", Items.REDSTONE) == 2
-                && count(cell(graph, "0.1"), "needs", Items.REDSTONE) == 1
-                && count(cell(graph, "0.3.0"), "needs", Items.DIAMOND) == 2
-                && count(cell(graph, "0.4"), "needs", Items.DIAMOND) == 1,
-                "Multi-group layout changed independent quantities");
+        verifySharedOutput(graph, "0.0.0", "0.1", Items.REDSTONE);
+        verifySharedOutput(graph, "0.3.0", "0.4", Items.DIAMOND);
 
         // 中文：无关来源共用绘制列时仍须可见，统一布局不能执意保留坏基线的交叉。
         // An unrelated source shares the same drawing column. The unified
@@ -543,12 +566,18 @@ final class GraphPresentationScenario {
         System.out.println("GRAPH_LAYOUT_BOUNDARIES PASS recipe/component/source isolation multiGroup/obstacle paths/authority=preserved");
     }
 
-    @SuppressWarnings("unchecked")
-    private static void verifyRoutingSafety(PlanGraphWidget graph) throws Exception {
-        var nodes = new ArrayList<PlanGraphRouting.Node>();
-        for (var c : cells(graph)) nodes.add(new PlanGraphRouting.Node((String) field(c, "id"),
-                (int) field(c, "x"), (int) field(c, "y")));
-        var score = PlanGraphRouting.score(nodes, (List<PlanGraphRouting.Link>) field(graph, "connections"));
+    private static void verifySharedOutput(PlanGraphWidget graph, String producer, String demand, net.minecraft.world.item.Item item) {
+        var output = onlyNeed(graph, item);
+        require(Set.copyOf(output.paths).equals(Set.of(producer, demand)) && count(output.needs, item) == 3
+                        && count(output.made, item) == 9 && graph.items().stream().filter(c -> c.children.contains(output.id)).count() == 2,
+                "Shared output lost a distinct demand or duplicated its batch");
+        require(!tooltip(graph, output).contains(text("extra_count", 6)),
+                "Made minus demand alone cannot prove six spare items without net surplus evidence");
+    }
+
+    private static void verifyRoutingSafety(PlanGraphWidget graph) {
+        GraphRoutingScenario.verifyGeometry(graph, "alignment-boundaries");
+        var score = PlanGraphRouting.score(graph.routingNodes(), graph.connections());
         require(score.hits() == 0 && score.overlaps() == 0 && score.contacts() == 0,
                 "Routing retained an ambiguous/obstructed baseline: " + score);
     }
@@ -558,10 +587,14 @@ final class GraphPresentationScenario {
     }
 
     static void capture(PlanGraphWidget graph, String name) throws Exception {
+        capture(graph, name, "");
+    }
+
+    static void capture(PlanGraphWidget graph, String name, String hoverId) throws Exception {
         // 中文：离屏绘制已有控件，不引入替代渲染器，也不改实际嵌入层、世界库存或网络请求。
         // Render the existing widget offscreen: no alternate renderer, live
         // overlay mutation, world stock, network request or extra test entry.
-        var mc = net.minecraft.client.Minecraft.getInstance();
+        var mc = Minecraft.getInstance();
         var window = mc.getWindow();
         var rendered = new PlanGraphWidget(0, 0, window.getGuiScaledWidth(), window.getGuiScaledHeight(), ignored -> {});
         @SuppressWarnings("unchecked") var groups = (java.util.Map<String, Object>) field(graph, "alternativeGroups");
@@ -569,7 +602,7 @@ final class GraphPresentationScenario {
         var projection = new org.joml.Matrix4f(com.mojang.blaze3d.systems.RenderSystem.getProjectionMatrix());
         var sorting = com.mojang.blaze3d.systems.RenderSystem.getVertexSorting();
         var target = new com.mojang.blaze3d.pipeline.TextureTarget(window.getWidth(), window.getHeight(), true,
-                net.minecraft.client.Minecraft.ON_OSX);
+                Minecraft.ON_OSX);
         try {
             target.bindWrite(true);
             com.mojang.blaze3d.systems.RenderSystem.setProjectionMatrix(new org.joml.Matrix4f()
@@ -577,7 +610,15 @@ final class GraphPresentationScenario {
                     com.mojang.blaze3d.vertex.VertexSorting.ORTHOGRAPHIC_Z);
             var graphics = new net.minecraft.client.gui.GuiGraphics(mc, mc.renderBuffers().bufferSource());
             graphics.pose().translate(0, 0, -11000);
-            rendered.render(graphics, -1, -1, 0);
+            int mouseX = -1, mouseY = -1;
+            if (!hoverId.isEmpty()) {
+                var hover = rendered.routingNodes().stream().filter(n -> n.id().equals(hoverId)).findFirst().orElseThrow();
+                var root = cell(rendered, "0");
+                mouseX = rendered.x(root) - root.x + hover.x() + hover.size() / 2;
+                mouseY = rendered.y(root) - root.y + hover.y() + hover.size() / 2;
+                require(rendered.isMouseOver(mouseX, mouseY), "Hovered graph item outside viewport " + hoverId);
+            }
+            rendered.render(graphics, mouseX, mouseY, 0);
             graphics.flush();
             var directory = mc.gameDirectory.toPath().resolve("screenshots");
             java.nio.file.Files.createDirectories(directory);
@@ -591,7 +632,8 @@ final class GraphPresentationScenario {
     }
 
     private static PlanView view(List<PlanView.Node> nodes, List<PlanView.Operation> ops) {
-        return new PlanView(CraftingResultCode.CREATED, true, true, 1, nodes, ops, List.of(), List.of(), List.of(), List.of(), List.of());
+        int batches = (int) ops.stream().filter(op -> op.path().equals("0")).count();
+        return new PlanView(CraftingResultCode.CREATED, true, true, batches, nodes, ops, List.of(), List.of(), List.of(), List.of(), List.of());
     }
     private static PlanView.Node node(String path, ItemStack need, ItemStack made, ResourceLocation recipe) {
         return new PlanView.Node(path, List.of(need), made.isEmpty() ? List.of() : List.of(made),
@@ -605,20 +647,21 @@ final class GraphPresentationScenario {
     private static ResourceLocation id(String id) { return ResourceLocation.withDefaultNamespace(id); }
     private static String text(String key, Object... args) { return Component.translatable("screen.craftable.plan." + key, args).getString(); }
     private static String amount(int count, net.minecraft.world.item.Item item) { return text("item_count", count, new ItemStack(item).getHoverName()); }
-    private static List<?> cells(PlanGraphWidget graph) throws Exception { return (List<?>) field(graph, "cells"); }
-    private static Object cell(PlanGraphWidget graph, String id) throws Exception {
-        for (var cell : cells(graph)) if (field(cell, "id").equals(id)) return cell;
-        throw new AssertionError("Missing graph cell " + id);
+    private static String made(int count, net.minecraft.world.item.Item item) {
+        return text("made", count, new ItemStack(item).getHoverName());
     }
-    @SuppressWarnings("unchecked")
-    private static int count(Object cell, String list, net.minecraft.world.item.Item item) throws Exception {
-        return ((List<ItemStack>) field(cell, list)).stream().filter(s -> s.is(item)).mapToInt(ItemStack::getCount).sum();
+    private static Cell cell(PlanGraphWidget graph, String id) {
+        return graph.items().stream().filter(c -> id.equals(c.id)).findFirst()
+                .orElseThrow(() -> new AssertionError("Missing graph cell " + id));
     }
-    @SuppressWarnings("unchecked")
-    private static List<String> tooltip(PlanGraphWidget graph, Object cell) throws Exception {
-        var method = PlanGraphWidget.class.getDeclaredMethod("tooltip", cell.getClass());
-        method.setAccessible(true);
-        return ((List<Component>) method.invoke(graph, cell)).stream().map(Component::getString).toList();
+    private static int count(List<ItemStack> stacks, net.minecraft.world.item.Item item) {
+        return stacks.stream().filter(s -> s.is(item)).mapToInt(ItemStack::getCount).sum();
+    }
+    private static List<String> tooltip(PlanGraphWidget graph, Cell cell) {
+        return graph.tooltip(cell).stream().map(Component::getString).toList();
+    }
+    private static List<String> stepTooltip(PlanGraphWidget graph, Cell cell) {
+        return graph.stepTooltip(cell).stream().map(Component::getString).toList();
     }
     private static Object field(Object obj, String name) throws Exception {
         var field = obj.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(obj);

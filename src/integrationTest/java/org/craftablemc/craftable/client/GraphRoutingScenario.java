@@ -4,6 +4,9 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.TreeMap;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.Item;
@@ -11,6 +14,11 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.Ingredient;
 import org.craftablemc.craftable.api.CraftingResultCode;
+import org.craftablemc.craftable.client.PlanGraphProjection.Cell;
+import org.craftablemc.craftable.client.PlanGraphRouting.Edge;
+import org.craftablemc.craftable.client.PlanGraphRouting.Link;
+import org.craftablemc.craftable.client.PlanGraphRouting.Node;
+import org.craftablemc.craftable.client.PlanGraphRouting.Segment;
 import org.craftablemc.craftable.planner.CraftRequest;
 import org.craftablemc.craftable.planner.CraftSearch;
 import org.craftablemc.craftable.planner.PlanView;
@@ -115,43 +123,49 @@ final class GraphRoutingScenario {
         GraphPresentationScenario.capture(graph, "routing-" + name);
         verifyGeometry(graph, name);
         if (name.startsWith("repeater")) verifyConsumerPorts(graph, name);
-        @SuppressWarnings("unchecked") var routed = (List<PlanGraphRouting.Link>) field(graph, "connections");
-        var geometry = new ArrayList<PlanGraphRouting.Node>();
-        for (var cell : cells(graph)) geometry.add(new PlanGraphRouting.Node((String) field(cell, "id"),
-                number(cell, "x"), number(cell, "y")));
-        require(PlanGraphRouting.score(geometry, routed).outside() == 0, name + " unnecessarily routed around the whole scene");
+        require(PlanGraphRouting.score(graph.routingNodes(), graph.connections()).outside() == 0,
+                name + " unnecessarily routed around the whole scene");
         var represented = new HashSet<String>();
-        for (var cell : cells(graph)) {
-            @SuppressWarnings("unchecked") var paths = (List<String>) field(cell, "paths");
-            represented.addAll(paths);
+        for (var cell : graph.items()) {
+            represented.addAll(cell.paths);
             selected.clear();
-            graph.onClick(number(cell, "x") + number(graph, "panX") + 8, number(cell, "y") + number(graph, "panY") + 8, 0);
-            require(selected.equals(paths), name + " lost a selectable demand path");
+            graph.onClick(graph.x(cell) + 8, graph.y(cell) + 8, 0);
+            require(selected.equals(cell.paths), name + " lost a selectable demand path");
             if (singleInputChains && (amount(cell, Items.PAPER) > 0 || amount(cell, Items.LEATHER) > 0)) {
-                var children = (List<?>) field(cell, "children");
-                require(children.size() == 1, name + " did not merge the homogeneous single-input chain");
-                var child = cell(graph, (String) children.getFirst());
-                require(number(cell, "y") == number(child, "y"), name + " gave paper/leather an unnecessary elbow");
+                require(cell.children.size() == 1, name + " did not merge the homogeneous single-input chain");
+                var child = cell(graph, cell.children.getFirst());
+                require(cell.y == child.y, name + " gave paper/leather an unnecessary elbow");
             }
         }
         require(represented.equals(new HashSet<>(view.nodes().stream().map(PlanView.Node::path).toList())), name + " lost projection paths");
-        int count = cells(graph).size();
+        int count = graph.items().size();
+        var root = cell(graph, "0");
+        int x = graph.x(root), y = graph.y(root);
+        var routes = graph.connections();
         graph.onDrag(0, 0, -23, 17);
-        int panX = number(graph, "panX"), panY = number(graph, "panY");
+        graph.highlight(root.id);
+        graph.highlight("");
         graph.show(view);
-        require(cells(graph).size() == count && number(graph, "panX") == panX && number(graph, "panY") == panY,
+        require(graph.connections() == routes, name + " rerouted an unchanged graph on hover, drag or refresh");
+        root = cell(graph, "0");
+        require(graph.items().size() == count && graph.x(root) == x - 23 && graph.y(root) == y + 17,
                 name + " refresh changed count or reset pan");
-        @SuppressWarnings("unchecked") var collapsed = (java.util.Set<String>) field(graph, "collapsed");
-        String branch = null;
-        for (var cell : cells(graph)) if (!field(cell, "id").equals("0") && !((List<?>) field(cell, "children")).isEmpty()) {
-            branch = (String) field(cell, "id"); break;
-        }
+        var branch = graph.items().stream().filter(c -> !c.id.equals("0") && !c.children.isEmpty()).findFirst().orElse(null);
         if (branch != null) {
-            collapsed.add(branch); graph.show(view);
-            verifyGeometry(graph, name + "-collapsed");
-            collapsed.clear(); graph.show(view);
-            require(cells(graph).size() == count && number(graph, "panX") == panX && number(graph, "panY") == panY,
-                    name + " expansion changed count or reset pan");
+            var branchId = branch.id;
+            selected.clear();
+            require(graph.foldAt(graph.x(branch) + 8, graph.y(branch) + 8) && selected.isEmpty(),
+                    name + " right-click failed to fold or opened recipe selection");
+            verifyGeometry(graph, name + "-collapsed", branchId);
+            require(graph.connections().stream().noneMatch(l -> l.target().equals(branchId)),
+                    name + " collapse left incoming wires visible");
+            // 右键与空格操作同一处。折叠后即使遍历次序改变，焦点仍应留在该产物上。
+            // Right click and space must act on the same product even after folding changes traversal order.
+            require(graph.keyPressed(org.lwjgl.glfw.GLFW.GLFW_KEY_SPACE, 0, 0), name + " keyboard expansion failed");
+            root = cell(graph, "0");
+            require(graph.items().size() == count && graph.x(root) == x - 23 && graph.y(root) == y + 17 && selected.isEmpty(),
+                    name + " expansion changed count, pan or selection");
+            verifyGeometry(graph, name + "-expanded");
         }
         require(identity.equals(view.reviewIdentity()), name + " mutated reviewed operations/costs");
     }
@@ -184,23 +198,23 @@ final class GraphRoutingScenario {
         graph.show(view, view.alternativeGroups(input));
         int orCells = 0, knownCells = 0, displayedOak = 0, displayedBirch = 0;
         var represented = new HashSet<String>();
-        for (var c : cells(graph)) {
-            @SuppressWarnings("unchecked") var paths = (List<String>) field(c, "paths");
+        for (var c : graph.items()) {
+            var paths = c.paths;
             if (paths.stream().noneMatch(logPaths::contains)) continue;
             require(logPaths.containsAll(paths), "Smoker log grouping crossed a parent/other material");
             for (String path : paths) require(represented.add(path), "Smoker log path was counted twice");
-            if ((boolean) field(c, "alternatives")) {
+            if (c.alternatives) {
                 orCells++;
-                @SuppressWarnings("unchecked") var options = (List<ItemStack>) field(c, "needs");
+                var options = c.needs;
                 require(options.size() == 16 && options.stream().allMatch(s -> s.getCount() == missing)
                         && paths.size() == missing, "Complete smoker OR did not keep one independent choice per missing log");
             } else {
                 knownCells++;
-                require(((List<?>) field(c, "needs")).size() == 1, "Real oak/birch were turned into an alternative icon");
+                require(c.needs.size() == 1, "Real oak/birch were turned into an alternative icon");
                 displayedOak += amount(c, Items.OAK_LOG); displayedBirch += amount(c, Items.BIRCH_LOG);
             }
             selected.clear();
-            graph.onClick(number(c, "x") + number(graph, "panX") + 8, number(c, "y") + number(graph, "panY") + 8, 0);
+            graph.onClick(graph.x(c) + 8, graph.y(c) + 8, 0);
             require(selected.equals(paths), "Smoker merged click lost real slot constraints");
         }
         require(orCells == (missing == 0 ? 0 : 1) && knownCells == (oak > 0 ? 1 : 0) + (birch > 0 ? 1 : 0)
@@ -209,125 +223,140 @@ final class GraphRoutingScenario {
         require(identity.equals(view.reviewIdentity()), "Smoker OR aggregation changed executable authority");
     }
 
-    private static void verifyConsumerPorts(PlanGraphWidget graph, String name) throws Exception {
-        for (var consumer : cells(graph)) {
-            var incoming = new ArrayList<Object>();
-            for (var link : (List<?>) field(graph, "connections")) if (field(link, "target").equals(field(consumer, "id"))) incoming.add(link);
+    private static void verifyConsumerPorts(PlanGraphWidget graph, String name) {
+        for (var consumer : graph.routingNodes()) {
+            var incoming = graph.connections().stream().filter(l -> l.target().equals(consumer.id())).toList();
             if (incoming.size() < 2) continue;
-            int x = number(consumer, "x"), y = number(consumer, "y") + 13;
+            int x = consumer.size() == Node.STATION ? consumer.x() - 2 : consumer.x(), y = consumer.centerY();
             for (var link : incoming) {
                 var ports = new HashSet<Integer>();
-                for (var s : (List<?>) field(link, "segments")) if (number(s, "y1") == number(s, "y2")
-                        && Math.min(number(s, "x1"), number(s, "x2")) < x
-                        && Math.max(number(s, "x1"), number(s, "x2")) >= x) ports.add(number(s, "y1"));
-                require(ports.equals(java.util.Set.of(y)), name + " gave consumer " + field(consumer, "id")
-                        + " external input ports " + ports + " instead of " + y);
-                require(strokeContains(link, x - 1, y) && strokeContains(link, x + 1, y),
+                for (var s : link.segments()) if (s.y1() == s.y2() && Math.min(s.x1(), s.x2()) < x
+                        && Math.max(s.x1(), s.x2()) >= x) ports.add(s.y1());
+                require(ports.equals(Set.of(y)), name + " gave consumer " + consumer.id() + " multiple external input ports " + ports);
+                require(strokeContains(link, x - 1, y) && strokeContains(link, x + (consumer.size() == Node.ITEM ? 1 : 0), y),
                         name + " broke a legitimate consumer inlet in the rendered strokes");
             }
         }
     }
 
-    private static void verifyDust(PlanView view, String name) throws Exception {
+    private static void verifyDust(PlanView view, String name) {
         var graph = new PlanGraphWidget(0, 0, 640, 600, ignored -> {});
         graph.show(view);
-        var dust = new ArrayList<Object>();
-        int blocks = 0;
-        for (var cell : cells(graph)) {
-            if (amount(cell, Items.REDSTONE) > 0) dust.add(cell);
-            blocks += amount(cell, Items.REDSTONE_BLOCK);
-        }
-        require(dust.size() == 2 && blocks == 1, name + " merged independent dust demands or copied the block");
-        require(amount(dust.getFirst(), Items.REDSTONE) + amount(dust.getLast(), Items.REDSTONE) == 3,
-                name + " changed dust demand quantities");
-        require(number(dust.getFirst(), "x") == number(dust.getLast(), "x")
-                && Math.abs(number(dust.getFirst(), "y") - number(dust.getLast(), "y")) == 40,
-                name + " shared dust is not adjacent in one column");
+        var dust = graph.items().stream().filter(c -> amount(c, Items.REDSTONE) > 0).toList();
+        int blocks = graph.items().stream().mapToInt(c -> amount(c, Items.REDSTONE_BLOCK)).sum();
+        require(dust.size() == 1 && blocks == 1, name + " copied the shared dust or its block");
+        var supply = dust.getFirst();
+        var paths = view.nodes().stream().filter(n -> amount(n.needs(), Items.REDSTONE) > 0)
+                .map(PlanView.Node::path).collect(Collectors.toSet());
+        require(amount(supply, Items.REDSTONE) == 3 && Set.copyOf(supply.paths).equals(paths) && supply.paths.size() == paths.size(),
+                name + " lost independent dust demands");
+        require(graph.connections().stream().filter(l -> l.source().equals(supply.id)).map(Link::target).distinct().count() == 2,
+                name + " did not split the dust supply between the root and its intermediate");
+        require(supply.operations.size() == (view.operations().isEmpty() ? 0 : 1)
+                        && amount(supply.made, Items.REDSTONE) == (view.operations().isEmpty() ? 0 : 9),
+                name + " duplicated a real unpacking operation or promoted a hypothetical batch");
     }
 
-    private static void verifyGeometry(PlanGraphWidget graph, String name) throws Exception {
-        var cells = cells(graph);
-        var links = (List<?>) field(graph, "connections");
+    // 按物品和加工关系独立还原应有的边。漏连和重复连线都不能靠布线得分掩盖。
+    // Derive expected wires from the displayed production relationships. Geometry alone cannot catch missing or duplicated wires.
+    static void verifyGeometry(PlanGraphWidget graph, String name) {
+        verifyGeometry(graph, name, "");
+    }
+
+    private static void verifyGeometry(PlanGraphWidget graph, String name, String folded) {
+        var nodes = graph.routingNodes();
+        var byId = nodes.stream().collect(Collectors.toMap(Node::id, Function.identity()));
+        var links = graph.connections();
+        var expected = new HashSet<Edge>();
+        for (var item : graph.items()) {
+            require(new Node(item.id, item.x, item.y, Node.ITEM).equals(byId.get(item.id)), name + " routing lost an item");
+            if (!item.primary.isEmpty()) continue;
+            if (item.id.equals(folded)) {
+                require(!byId.containsKey(item.stepId()), name + " kept the hidden station after folding");
+                continue;
+            }
+            var target = item.id;
+            if (item.hasStation() || !item.secondary.isEmpty()) {
+                target = item.stepId();
+                var step = byId.get(target);
+                require(step != null && step.size() == (item.hasStation() ? Node.STATION : Node.JUNCTION),
+                        name + " missing processing step " + target);
+                if (item.hasStation()) require(step.x() == item.stationX && step.y() == item.stationY,
+                        name + " drew the workstation outside its reserved space");
+                expected.add(new Edge(target, item.id));
+                for (String output : item.secondary) expected.add(new Edge(target, output));
+            }
+            for (String input : item.children) expected.add(new Edge(input, target));
+        }
         for (var link : links) {
-            var source = cell(graph, (String) field(link, "source"));
-            var target = cell(graph, (String) field(link, "target"));
-            require(number(source, "x") < number(target, "x"), name + " points backwards");
-            require(((List<?>) field(target, "children")).contains(field(source, "id")), name + " connected unrelated nodes");
-            for (var s : (List<?>) field(link, "segments")) {
-                int x1 = number(s, "x1"), y1 = number(s, "y1"), x2 = number(s, "x2"), y2 = number(s, "y2");
-                require(x1 == x2 || y1 == y2, name + " has a non-orthogonal wire");
-                for (var c : cells) {
-                    if (c == source || c == target) continue;
-                    int x = number(c, "x"), y = number(c, "y");
-                    require(Math.max(x1, x2) < x || Math.min(x1, x2) > x + 25
-                            || Math.max(y1, y2) < y || Math.min(y1, y2) > y + 25,
-                            name + " wire crosses unrelated node " + field(c, "id"));
+            var source = byId.get(link.source());
+            var target = byId.get(link.target());
+            require(source != null && target != null && source.x() < target.x(), name + " missing or reversed endpoints " + link);
+            require(expected.remove(new Edge(link.source(), link.target())), name + " duplicate or unrelated wire " + link);
+            if (source.size() == Node.STATION)
+                require(strokeContains(link, source.x() + source.size() + 1, source.centerY()),
+                        name + " disconnected station output " + source.id());
+            if (target.size() == Node.STATION)
+                require(strokeContains(link, target.x() - 2, target.centerY()),
+                        name + " disconnected station input " + target.id());
+            for (var s : link.segments()) {
+                require(s.x1() == s.x2() || s.y1() == s.y2(), name + " has a non-orthogonal wire");
+                for (var c : nodes) {
+                    // 物品端口藏在图框内。工作站没有图框，线及描边都要在图标外停止。
+                    // Item ports sit under their frames. A station has no frame, so even its own wires must stop outside.
+                    if ((c == source || c == target) && c.size() != Node.STATION) continue;
+                    require(Math.max(s.x1(), s.x2()) + 1 < c.x() || Math.min(s.x1(), s.x2()) - 1 >= c.x() + c.size()
+                            || Math.max(s.y1(), s.y2()) + 1 < c.y() || Math.min(s.y1(), s.y2()) - 1 >= c.y() + c.size(),
+                            name + " stroke touches " + c.id() + " along " + s);
                 }
             }
         }
+        require(expected.isEmpty(), name + " omitted wires " + expected);
         for (int i = 0; i < links.size(); i++) for (int j = i + 1; j < links.size(); j++) {
             var a = links.get(i); var b = links.get(j);
-            if (sharesEndpoint(a, b)) continue; // 中文：真实供给/消费总线不属于伪交点。 English: A real supply/consumer bus is not a false junction.
-            for (var x : (List<?>) field(a, "segments")) for (var y : (List<?>) field(b, "segments")) {
-                require(!falseJunction(x, y), name + " joined unrelated wires " + field(a, "source") + "→"
-                        + field(a, "target") + " / " + field(b, "source") + "→" + field(b, "target"));
-                verifyCrossingGap(a, x, b, y, name);
+            if (sharesEndpoint(a, b)) continue;
+            for (var x : a.segments()) for (var y : b.segments()) verifyGap(a, x, b, y, name);
+        }
+        for (int i = 0; i < nodes.size(); i++) for (int j = i + 1; j < nodes.size(); j++) {
+            var a = nodes.get(i); var b = nodes.get(j);
+            require(a.x() + a.size() + 2 <= b.x() || b.x() + b.size() + 2 <= a.x()
+                    || a.y() + a.size() + 2 <= b.y() || b.y() + b.size() + 2 <= a.y(),
+                    name + " overlaps nodes " + a.id() + " / " + b.id());
+        }
+    }
+
+    private static boolean sharesEndpoint(Link a, Link b) {
+        return a.source().equals(b.source()) || a.target().equals(b.target())
+                || a.source().equals(b.target()) || a.target().equals(b.source());
+    }
+
+    private static void verifyGap(Link a, Segment x, Link b, Segment y, String name) {
+        boolean vertical = x.x1() == x.x2();
+        if (vertical == (y.x1() == y.x2())) {
+            if (vertical ? x.x1() != y.x1() : x.y1() != y.y1()) return;
+            int i = vertical ? x.y1() : x.x1(), j = vertical ? x.y2() : x.x2();
+            int k = vertical ? y.y1() : y.x1(), l = vertical ? y.y2() : y.x2();
+            int low = Math.max(Math.min(i, j), Math.min(k, l)), high = Math.min(Math.max(i, j), Math.max(k, l));
+            require(low >= high, name + " overlapped unrelated wires " + a.source() + " and " + b.source());
+            if (low == high) {
+                int tx = vertical ? x.x1() : low, ty = vertical ? low : x.y1();
+                require(!strokeContains(a, tx, ty) || !strokeContains(b, tx, ty), name + " joined unrelated collinear endpoints");
             }
-        }
-        for (int i = 0; i < cells.size(); i++) for (int j = i + 1; j < cells.size(); j++)
-            require(Math.abs(number(cells.get(i), "x") - number(cells.get(j), "x")) >= 28
-                    || Math.abs(number(cells.get(i), "y") - number(cells.get(j), "y")) >= 28, name + " overlaps nodes");
-    }
-
-    private static boolean sharesEndpoint(Object a, Object b) throws Exception {
-        return field(a, "source").equals(field(b, "source")) || field(a, "target").equals(field(b, "target"))
-                || field(a, "source").equals(field(b, "target")) || field(a, "target").equals(field(b, "source"));
-    }
-
-    private static boolean falseJunction(Object a, Object b) throws Exception {
-        int ax1 = number(a, "x1"), ax2 = number(a, "x2"), ay1 = number(a, "y1"), ay2 = number(a, "y2");
-        int bx1 = number(b, "x1"), bx2 = number(b, "x2"), by1 = number(b, "y1"), by2 = number(b, "y2");
-        if (ax1 == ax2 && ay1 == ay2 || bx1 == bx2 && by1 == by2) return false;
-        if (ax1 == ax2 && bx1 == bx2)
-            return ax1 == bx1 && Math.min(Math.max(ay1, ay2), Math.max(by1, by2)) > Math.max(Math.min(ay1, ay2), Math.min(by1, by2));
-        if (ay1 == ay2 && by1 == by2)
-            return ay1 == by1 && Math.min(Math.max(ax1, ax2), Math.max(bx1, bx2)) > Math.max(Math.min(ax1, ax2), Math.min(bx1, bx2));
-        // 中文：正交接触含原线段端点，只有实际描线留下显式间隙才算安全，不能只看抽象线段。
-        // Orthogonal contact, including a raw segment endpoint, is only safe
-        // when the rendered strokes leave an explicit gap (checked below).
-        return false;
-    }
-
-    private static void verifyCrossingGap(Object a, Object x, Object b, Object y, String name) throws Exception {
-        int ax1 = number(x, "x1"), ax2 = number(x, "x2"), ay1 = number(x, "y1"), ay2 = number(x, "y2");
-        int bx1 = number(y, "x1"), bx2 = number(y, "x2"), by1 = number(y, "y1"), by2 = number(y, "y2");
-        if (ax1 == ax2 && ay1 == ay2 || bx1 == bx2 && by1 == by2) return;
-        if (ax1 == ax2 && bx1 == bx2 && ax1 == bx1) {
-            int contact = Math.max(Math.min(ay1, ay2), Math.min(by1, by2));
-            if (contact == Math.min(Math.max(ay1, ay2), Math.max(by1, by2)))
-                require(!strokeContains(a, ax1, contact) || !strokeContains(b, ax1, contact), name + " joined unrelated collinear endpoints");
             return;
         }
-        if (ay1 == ay2 && by1 == by2 && ay1 == by1) {
-            int contact = Math.max(Math.min(ax1, ax2), Math.min(bx1, bx2));
-            if (contact == Math.min(Math.max(ax1, ax2), Math.max(bx1, bx2)))
-                require(!strokeContains(a, contact, ay1) || !strokeContains(b, contact, ay1), name + " joined unrelated collinear endpoints");
-            return;
-        }
-        if (ax1 == ax2 && by1 == by2) { verifyCrossingGap(b, y, a, x, name); return; }
-        if (ay1 != ay2 || bx1 != bx2 || bx1 < Math.min(ax1, ax2) || bx1 > Math.max(ax1, ax2)
-                || ay1 < Math.min(by1, by2) || ay1 > Math.max(by1, by2)) return;
-        for (var stroke : (List<?>) field(b, "strokes"))
-            require(number(stroke, "x1") != bx1 || number(stroke, "x2") != bx1
-                    || ay1 + 1 < Math.min(number(stroke, "y1"), number(stroke, "y2"))
-                    || ay1 - 1 > Math.max(number(stroke, "y1"), number(stroke, "y2")),
-                    name + " rendered an unrelated crossing as a connected junction");
+        if (vertical) { verifyGap(b, y, a, x, name); return; }
+        if (y.x1() < Math.min(x.x1(), x.x2()) || y.x1() > Math.max(x.x1(), x.x2())
+                || x.y1() < Math.min(y.y1(), y.y2()) || x.y1() > Math.max(y.y1(), y.y2())) return;
+        // 交叉双方各有 1 像素描边。只挖去相交的线芯仍会让两个描边相连。
+        // Each wire has a one-pixel outline. Removing just the crossing core leaves a false junction.
+        for (int d = -2; d <= 2; d++) require(!strokeContains(b, y.x1(), x.y1() + d),
+                name + " rendered a false junction between " + a.source() + " and " + b.source());
     }
 
-    private static boolean strokeContains(Object link, int x, int y) throws Exception {
-        for (var s : (List<?>) field(link, "strokes"))
-            if (x >= Math.min(number(s, "x1"), number(s, "x2")) && x <= Math.max(number(s, "x1"), number(s, "x2"))
-                    && y >= Math.min(number(s, "y1"), number(s, "y2")) && y <= Math.max(number(s, "y1"), number(s, "y2"))) return true;
+    private static boolean strokeContains(Link link, int x, int y) {
+        for (var s : link.strokes())
+            if (x >= Math.min(s.x1(), s.x2()) && x <= Math.max(s.x1(), s.x2())
+                    && y >= Math.min(s.y1(), s.y2()) && y <= Math.max(s.y1(), s.y2())) return true;
         return false;
     }
 
@@ -349,16 +378,11 @@ final class GraphRoutingScenario {
         return new CraftRequest(id(recipe), 1, false, false, CraftRequest.PartialPolicy.EXPLICIT_SAFE, pins);
     }
     private static int amount(List<ItemStack> stacks, Item item) { return stacks.stream().filter(s -> s.is(item)).mapToInt(ItemStack::getCount).sum(); }
-    @SuppressWarnings("unchecked") private static int amount(Object cell, Item item) throws Exception { return amount((List<ItemStack>) field(cell, "needs"), item); }
-    private static List<?> cells(PlanGraphWidget graph) throws Exception { return (List<?>) field(graph, "cells"); }
-    private static Object cell(PlanGraphWidget graph, String id) throws Exception {
-        for (var cell : cells(graph)) if (field(cell, "id").equals(id)) return cell;
-        throw new AssertionError("Missing routing cell " + id);
+    private static int amount(Cell cell, Item item) { return amount(cell.needs, item); }
+    private static Cell cell(PlanGraphWidget graph, String id) {
+        return graph.items().stream().filter(c -> c.id.equals(id)).findFirst()
+                .orElseThrow(() -> new AssertionError("Missing routing cell " + id));
     }
-    private static Object field(Object object, String name) throws Exception {
-        var field = object.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(object);
-    }
-    private static int number(Object object, String name) throws Exception { return (int) field(object, name); }
     private static ItemStack stack(Item item, int count) { return new ItemStack(item, count); }
     private static ResourceLocation id(String name) { return ResourceLocation.withDefaultNamespace(name); }
     private static void require(boolean condition, String message) { if (!condition) throw new AssertionError(message); }

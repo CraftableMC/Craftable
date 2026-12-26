@@ -141,6 +141,7 @@ public final class CraftingPlanOverlay extends Screen {
         int available = Math.max(180, width - 28);
         int sliderWidth = available * 65 / 100;
         graph = addRenderableWidget(new PlanGraphWidget(14, 14, available, Math.max(30, height - 76), this::choose));
+        graph.editing(choicePath);
         if (displayedView != null) graph.show(displayedView, displayedAlternativeGroups);
         press = Press.NONE;
         slider = addRenderableWidget(new CountSlider(14, height - 34, sliderWidth));
@@ -168,6 +169,7 @@ public final class CraftingPlanOverlay extends Screen {
         if (paths.isEmpty() || dirty || draft == null || pending == Work.CONFIRM) return;
         selectedPaths = List.copyOf(paths);
         choicePath = paths.getFirst();
+        graph.editing(choicePath);
         pane = Pane.CHOICES;
         candidateStates.clear();
         choicePage.open();
@@ -258,6 +260,7 @@ public final class CraftingPlanOverlay extends Screen {
     private void switchPane(Pane next) {
         if (pane == Pane.CHOICES) {
             choicePath = "";
+            graph.editing("");
             selectedPaths = List.of();
             press = Press.NONE;
             choicePage.onRelease(0, 0);
@@ -861,6 +864,12 @@ public final class CraftingPlanOverlay extends Screen {
     }
 
     @Override public boolean mouseClicked(double x, double y, int button) {
+        if (button == 1 && pane != Pane.COSTS) {
+            if (press == Press.NONE && (pane != Pane.CHOICES || !choicePage.over(x, y)) && overCanvas(x, y)) {
+                if (graph.foldAt(x, y) && pane == Pane.GRAPH) setFocused(graph);
+            }
+            return true;
+        }
         if (pane == Pane.CHOICES) {
             if (button != 0) return true;
             pressX = x;

@@ -2,7 +2,6 @@ package org.craftablemc.craftable.client;
 
 import static org.craftablemc.craftable.client.PlanningClientFixture.*;
 
-import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.resources.ResourceLocation;
@@ -103,22 +102,22 @@ final class PlanningQuantityScenario {
             require(((CraftRequest) field(overlay(), "intent")).batches() == 6, "Slider did not choose six batches");
             require(draft().view().code() == CraftingResultCode.CREATED, "Mixed MAX is not executable");
             require((boolean) field(overlay(), "routeChanged"), "Mixed route warning missing");
-            var cells = (List<?>) field(field(overlay(), "graph"), "cells");
+            var cells = ((PlanGraphWidget) field(overlay(), "graph")).items();
             var materialIds = new java.util.HashSet<String>();
             boolean deviation = false;
             for (var cell : cells) {
-                var needs = listField(cell, "needs", ItemStack.class);
+                var needs = cell.needs;
                 if (needs.stream().anyMatch(s -> s.is(Items.BIRCH_LOG) || s.is(Items.OAK_LOG))) {
                     require(needs.size() == 1, "Mixed actual materials still hidden behind one icon");
-                    materialIds.add((String) field(cell, "id"));
-                    deviation |= (boolean) field(cell, "deviation");
+                    materialIds.add(cell.id);
+                    deviation |= cell.deviation;
                 }
             }
             require(materialIds.size() >= 2 && deviation, "Mixed graph missing oak/birch branches or deviation badge");
             for (int i = 0; i < cells.size(); i++) for (int j = i + 1; j < cells.size(); j++) {
                 var a = cells.get(i); var b = cells.get(j);
-                if (field(a, "x").equals(field(b, "x")))
-                    require(Math.abs((int) field(a, "y") - (int) field(b, "y")) >= 26,
+                if (a.x == b.x)
+                    require(Math.abs(a.y - b.y) >= 26,
                             "Shared mixed supplies overlap in the same column");
             }
             // 中文：混材分配不等价于固定输出需求，须查总需求与真实生产，不能按显示节点数推数量。
@@ -128,32 +127,26 @@ final class PlanningQuantityScenario {
             int plankNeeds = 0, plankMade = 0;
             int connectedVariants = 0;
             for (var cell : cells) {
-                for (var stack : listField(cell, "needs", ItemStack.class))
+                for (var stack : cell.needs)
                     if (stack.is(Items.OAK_PLANKS) || stack.is(Items.BIRCH_PLANKS)) plankNeeds += stack.getCount();
-                for (var stack : listField(cell, "made", ItemStack.class))
+                for (var stack : cell.made)
                     if (stack.is(Items.OAK_PLANKS) || stack.is(Items.BIRCH_PLANKS)) plankMade += stack.getCount();
             }
             require(plankNeeds == 12 && plankMade == 12, "Mixed shared demands lost total needs or real production");
             for (var cell : cells) {
-                var needs = listField(cell, "needs", ItemStack.class);
+                var needs = cell.needs;
                 if (needs.stream().noneMatch(s -> s.is(Items.OAK_PLANKS) || s.is(Items.BIRCH_PLANKS))) continue;
                 require(needs.size() == 1, "Mixed production still labels several materials as one wood");
                 var wood = needs.getFirst();
                 var source = wood.is(Items.OAK_PLANKS) ? Items.OAK_LOG : Items.BIRCH_LOG;
                 int expected = wood.is(Items.OAK_PLANKS) ? 8 : 4;
                 require(wood.getCount() == expected, "Mixed wood variant lost exact demand quantity");
-                var children = listField(cell, "children", String.class);
+                var children = cell.children;
                 require(children.size() == 1 && materialIds.contains(children.getFirst()), "Mixed wood has missing or duplicate source edges");
-                var child = cells.stream().filter(c -> {
-                    try { return field(c, "id").equals(children.getFirst()); }
-                    catch (Exception failure) { throw new AssertionError(failure); }
-                }).findFirst().orElseThrow();
-                var inputs = listField(child, "needs", ItemStack.class);
+                var inputs = cells.stream().filter(c -> c.id.equals(children.getFirst())).findFirst().orElseThrow().needs;
                 require(inputs.size() == 1 && inputs.getFirst().is(source) && inputs.getFirst().getCount() == expected / 4,
                         "Mixed wood connected to another material's log");
-                var icon = PlanGraphWidget.class.getDeclaredMethod("icon", cell.getClass());
-                icon.setAccessible(true);
-                var displayed = (ItemStack) icon.invoke(null, cell);
+                var displayed = cell.icon();
                 require(ItemStack.isSameItemSameComponents(displayed, wood) && displayed.getCount() == expected,
                         "Mixed plank icon uses another material's identity or quantity");
                 connectedVariants++;
@@ -231,17 +224,6 @@ final class PlanningQuantityScenario {
             require(CraftingPlanOverlay.active() && !overlay().choicePage().visible, "Closing chooser dismissed details");
             cancelStep = CancelStep.DONE;
         }
-    }
-
-    /** 中文：反射只暴露 Object；逐项核对后再读图数据，让类型漂移在观察边界明确失败，而不是压制未经检查的转换。
-     * English: Reflection exposes Object; check each graph value at the observation boundary so type drift fails explicitly instead of suppressing an unchecked cast. */
-    private static <T> List<T> listField(Object owner, String name, Class<T> type) throws Exception {
-        Object value = field(owner, name);
-        require(value instanceof List<?>, "Expected a graph list: " + name);
-        return ((List<?>) value).stream().map(element -> {
-            require(type.isInstance(element), "Unexpected graph element type: " + name);
-            return type.cast(element);
-        }).toList();
     }
 
     /**

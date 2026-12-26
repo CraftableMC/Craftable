@@ -30,6 +30,77 @@ class PlanGraphRoutingTest {
         links.forEach(link -> assertEquals(link.segments(), link.strokes(), "A true bus was cut"));
     }
 
+    @Test void stationJoinsIngredientsBeforeSplittingTheResults() {
+        // 同一次接水烘干只用一个工作站。输入先汇合，从另一侧分出海绵和水桶。
+        // One drying step collects water. Join all inputs before the icon and fan out sponge and water after it.
+        var furnace = new PlanGraphRouting.Node("furnace", 47, 41, PlanGraphRouting.Node.STATION);
+        var nodes = List.of(node("wet", 0, 0), node("fuel", 0, 36), node("bucket", 0, 72),
+                furnace, node("sponge", 76, 36), node("water", 76, 72));
+        var edges = List.of(edge("wet", "furnace"), edge("fuel", "furnace"), edge("bucket", "furnace"),
+                edge("furnace", "sponge"), edge("furnace", "water"));
+        var links = PlanGraphRouting.route(nodes, edges);
+        assertEquals(edges, links.stream().map(link -> edge(link.source(), link.target())).toList());
+        for (var link : links) {
+            boolean input = link.target().equals("furnace");
+            var port = input ? link.segments().getLast() : link.segments().getFirst();
+            assertEquals(49, port.y1());
+            assertEquals(49, port.y2());
+            assertEquals(input ? 45 : 64, input ? port.x2() : port.x1());
+            for (var stroke : link.strokes()) {
+                if (input) assertTrue(Math.max(stroke.x1(), stroke.x2()) + 1 < furnace.x());
+                else assertTrue(Math.min(stroke.x1(), stroke.x2()) - 1 >= furnace.x() + furnace.size());
+            }
+        }
+        var score = PlanGraphRouting.score(nodes, links);
+        assertEquals(0, score.hits()); assertEquals(0, score.contacts()); assertEquals(0, score.outside());
+    }
+
+    @Test void sharedPlanksBranchBeforeOtherInputsJoinAtEachTable() {
+        // 讲台链只有中间的木板批次共享。分流点挤到汇流线上会让三个来源像是供给了两张桌子。
+        // In a lectern chain, only the middle batch is shared. A common vertical bus suggests all three feed both tables.
+        var nodes = List.of(node("top", 0, 0), node("shared", 0, 36), node("bottom", 0, 72),
+                new PlanGraphRouting.Node("slab", 46, 23, PlanGraphRouting.Node.STATION),
+                new PlanGraphRouting.Node("shelf", 46, 59, PlanGraphRouting.Node.STATION));
+        var links = PlanGraphRouting.route(nodes, List.of(edge("top", "slab"), edge("shared", "slab"),
+                edge("shared", "shelf"), edge("bottom", "shelf")));
+        int fork = links.get(1).segments().getFirst().x2();
+        assertEquals(fork, links.get(2).segments().getFirst().x2());
+        assertTrue(fork + 2 < links.getFirst().segments().getFirst().x2());
+        assertTrue(fork + 2 < links.getLast().segments().getFirst().x2());
+    }
+
+    @Test void crossingAnUnrelatedStationColumnLeavesItsWholeHitBoxClear() {
+        var furnace = new PlanGraphRouting.Node("furnace", 46, 5, PlanGraphRouting.Node.STATION);
+        var nodes = List.of(node("a", 0, 0), furnace, node("b", 136, 0));
+        var links = PlanGraphRouting.route(nodes, List.of(edge("a", "b")));
+        assertEquals(0, PlanGraphRouting.score(nodes, links).hits());
+        for (var stroke : links.getFirst().strokes())
+            assertTrue(Math.max(stroke.x1(), stroke.x2()) + 1 < 46 || Math.min(stroke.x1(), stroke.x2()) - 1 > 61
+                    || Math.max(stroke.y1(), stroke.y2()) + 1 < 5 || Math.min(stroke.y1(), stroke.y2()) - 1 > 20);
+    }
+
+    @Test void reservedLanesSeparateDenseFanInAndFanOut() {
+        // 每件原料同时分给三个加工步骤。退路也必须保持每步汇流、共享出口和独立交叉断口。
+        // Every material feeds three steps. The fallback must preserve merges, forks and gaps at unrelated crossings.
+        var nodes = new ArrayList<PlanGraphRouting.Node>();
+        var edges = new ArrayList<PlanGraphRouting.Edge>();
+        var lanes = new java.util.HashMap<String, Integer>();
+        for (int i = 0; i < 3; i++) {
+            nodes.add(node("s" + i, 0, i * 48));
+            nodes.add(new PlanGraphRouting.Node("step" + i, 62, 149 + i * 36, PlanGraphRouting.Node.STATION));
+            nodes.add(node("t" + i, 88, 144 + i * 36));
+            lanes.put("step" + i, 52 - i * 6);
+            edges.add(edge("step" + i, "t" + i));
+            for (int j = 0; j < 3; j++) edges.add(edge("s" + j, "step" + i));
+        }
+        var links = PlanGraphRouting.reserved(nodes, edges, lanes);
+        var score = PlanGraphRouting.score(nodes, links);
+        assertEquals(0, score.hits()); assertEquals(0, score.contacts()); assertEquals(0, score.overlaps());
+        assertTrue(score.crossings() > 0 && links.stream().anyMatch(l -> l.strokes().size() > l.segments().size()));
+        assertEquals(edges, links.stream().map(link -> edge(link.source(), link.target())).toList());
+        assertOrthogonal(links);
+    }
+
     @Test void capturedRepeaterInputsHaveOneVisibleConsumerEntry() {
         // 保留历史 m4-sibling-repeater-real 采样，平移使方块位于首列、木棍位于首行；旧的逐边偏移端口使根节点出现两条入口线。
         // Preserve the historical m4-sibling-repeater-real capture, translated to block column zero/stick row zero;

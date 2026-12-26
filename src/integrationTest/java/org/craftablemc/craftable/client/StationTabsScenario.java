@@ -1,5 +1,6 @@
 package org.craftablemc.craftable.client;
 
+import static org.craftablemc.craftable.client.PlanningClientFixture.click;
 import static org.craftablemc.craftable.client.PlanningClientFixture.key;
 import static org.craftablemc.craftable.client.PlanningClientFixture.require;
 import static org.craftablemc.craftable.client.ProcessingStationScenario.AWKWARD;
@@ -128,7 +129,17 @@ final class StationTabsScenario {
             }
             case GRAPH -> {
                 if (frames < 2 || read(CraftingPlanOverlay.class, overlay, "draft") == null) return false;
-                press(RecipeChoiceChecks.root(overlay));
+                // 从链图上的切石机进入。点到原料、成品或左上角环境栏都不能替代工作站命中。
+                // Enter through the chain's stonecutter, away from the input, output and environment strip.
+                var graph = graph();
+                var root = graph.items().stream().filter(PlanGraphProjection.Cell::root).findFirst().orElseThrow();
+                require(root.station == STONECUTTER && root.recipes.contains(cutter), "Funded route lost its stonecutter");
+                int x = graph.x(root) - root.x + root.stationX + PlanGraphRouting.Node.STATION / 2;
+                int y = graph.y(root) - root.y + root.stationY + PlanGraphRouting.Node.STATION / 2;
+                require(graph.isMouseOver(x, y) && x < graph.x(root), "Stonecutter icon outside the chain or over the potion");
+                click(x, y);
+                require(overlay.choicePage().visible && overlay.choicePage().selected(cutter),
+                        "Stonecutter click did not open the potion's selected recipe");
                 next(Phase.CHOICES);
             }
             case CHOICES -> {
@@ -179,10 +190,11 @@ final class StationTabsScenario {
                 // A new draft alone cannot prove redraw. Check the laid-out water and wart cells and reject stale inputs.
                 var needs = graphNeeds();
                 var water = PotionContents.createItemStack(Items.POTION, Potions.WATER);
-                require(needs.stream().anyMatch(s -> ItemStack.matches(s, water))
+                require(graph().items().stream().anyMatch(c -> c.root() && c.station == BREWING_STAND && c.recipes.contains(AWKWARD))
+                                && needs.stream().anyMatch(s -> ItemStack.matches(s, water))
                                 && needs.stream().anyMatch(s -> s.is(Items.NETHER_WART))
                                 && needs.stream().noneMatch(s -> s.is(Items.AMETHYST_SHARD)),
-                        "Switching stations left stale or incomplete graph inputs: " + needs);
+                        "Switching recipes left a stale station or incomplete graph inputs: " + needs);
                 shot(mc, "brewing");
                 key(GLFW.GLFW_KEY_ESCAPE, 0);
                 key(GLFW.GLFW_KEY_ESCAPE, 0);
@@ -203,12 +215,12 @@ final class StationTabsScenario {
         return false;
     }
 
+    private PlanGraphWidget graph() throws ReflectiveOperationException {
+        return (PlanGraphWidget) read(CraftingPlanOverlay.class, overlay, "graph");
+    }
+
     private List<ItemStack> graphNeeds() throws ReflectiveOperationException {
-        var graph = read(CraftingPlanOverlay.class, overlay, "graph");
-        var needs = new ArrayList<ItemStack>();
-        for (var cell : (List<?>) read(PlanGraphWidget.class, graph, "cells"))
-            for (var stack : (List<?>) read(cell.getClass(), cell, "needs")) needs.add((ItemStack) stack);
-        return needs;
+        return graph().items().stream().flatMap(c -> c.needs.stream()).toList();
     }
 
     // 同一帧走真实滚轮与按键。此时不能有新的探测回复掩盖一次意外的重算。
