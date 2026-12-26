@@ -8,6 +8,7 @@ import net.neoforged.fml.config.ModConfig;
 import net.minecraft.resources.ResourceLocation;
 import org.craftablemc.craftable.config.CraftableClientConfig;
 import org.craftablemc.craftable.config.CraftableServerConfig;
+import org.craftablemc.craftable.execution.CraftingService;
 import org.craftablemc.craftable.network.CraftablePayloads;
 import org.slf4j.Logger;
 
@@ -27,6 +28,8 @@ public final class Craftable {
         modContainer.registerConfig(ModConfig.Type.SERVER, CraftableServerConfig.SPEC);
         modContainer.registerConfig(ModConfig.Type.CLIENT, CraftableClientConfig.SPEC);
         modEventBus.addListener(CraftablePayloads::register);
+
+        CraftingService.preloadTypes();
     }
 
     public static ResourceLocation id(String path) {

@@ -75,7 +75,7 @@ final class CraftableRequestLimiter {
      * try-with-resources中的一次耗时准入；按单调时钟读取剩余额度，close只记账一次，异常耗时也计入共享额度。
      * One try-with-resources time admission; a monotonic clock measures remaining allowance, close charges once, and exceptional elapsed time is charged too.
      */
-    static final class Lease implements AutoCloseable {
+    static final class Lease implements AutoCloseable, LongSupplier {
         final Frame frame;
         final boolean active;
         final long start;
@@ -86,6 +86,7 @@ final class CraftableRequestLimiter {
             start = frame.clock.getAsLong();
         }
         long remaining() { return closed ? 0 : Math.max(0, allowance - Math.max(0, frame.clock.getAsLong() - start)); }
+        @Override public long getAsLong() { return remaining(); }
         boolean allowed() { return allowance > 0; }
         @Override public void close() {
             if (closed) return;

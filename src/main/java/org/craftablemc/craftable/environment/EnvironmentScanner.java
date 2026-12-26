@@ -78,14 +78,20 @@ final class EnvironmentScanner {
                 continue;
             }
 
-            BlockPos pos = mutablePos.immutable();
-            BlockState state = level.getBlockState(pos);
+            BlockState state = level.getBlockState(mutablePos);
             Block block = state.getBlock();
+            // 先排除普通地形。只有这三种无方块实体的工位需要保留，候选仍逐一检查权限和实际状态。
+            // Skip ordinary terrain before copying positions and looking up block entities. Keep the three stateless
+            // stations and perform the same live access and state checks on every candidate.
+            if (!state.hasBlockEntity() && block != Blocks.CRAFTING_TABLE
+                    && block != Blocks.STONECUTTER && block != Blocks.SMITHING_TABLE) continue;
+            BlockPos pos = mutablePos.immutable();
             if (block == Blocks.CRAFTING_TABLE) {
                 workstations.add(new WorkstationEndpoint(
                         workstationEndpointId(level, pos, WorkstationCapability.CRAFTING_3X3),
                         WorkstationCapability.CRAFTING_3X3,
                         pos));
+                continue;
             }
 
             if (settings.includeEnderChest() && block instanceof EnderChestBlock) {

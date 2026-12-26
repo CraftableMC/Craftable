@@ -36,6 +36,42 @@ public final class SearchRegressionGameTests {
     private static final String EMPTY = "bastion/mobs/empty";
 
     @GameTest(templateNamespace = "minecraft", template = EMPTY)
+    public static void stockOnlySticksSkipClosureButStillRespectTheSearchBudget(GameTestHelper helper) {
+        // 两块现成木板无需查上游。用一次根请求、两次取料、组装和结算作开销上界，允许以后更快。
+        // Two planks need no upstream search. Bound the work by one root, two bindings, assembly and delivery.
+        var player = PlanningTestSupport.player(helper);
+        try {
+            var sticks = request("stick", false);
+            var scope = new CraftSearch.Reachability();
+            var catalog = new CraftingRecipes(player, true);
+            var planks = source(0, Items.OAK_PLANKS, 2);
+            var search = new CraftSearch(catalog, sticks, List.of(planks), logical(), SearchBudget.DEFAULT_MAX_STEPS,
+                    plan -> null).withReachability(scope);
+            var result = search.run();
+            helper.assertValueEqual(result.code(), CraftingResultCode.CREATED, "two stock planks did not make sticks");
+            helper.assertValueEqual(scope.attempts(), 0, "direct stock triggered a reachability scan");
+            helper.assertTrue(result.visitedStates() > 0 && result.visitedStates() <= 5,
+                    "unexpected direct stock search cost: " + result.visitedStates());
+            var plan = result.plan().orElseThrow();
+            helper.assertValueEqual(PlanningTestSupport.count(plan.primary(), Items.STICK), 4, "direct stick yield");
+            helper.assertTrue(plan.extractions().size() == 1 && plan.extractions().getFirst().count() == 2
+                    && catalog.validate(plan), "direct route did not bind two real planks");
+
+            // 让真实 C 路径在库存充足时耗尽状态数，不能绕过检查提交，也不能凭空证明缺料。
+            // Exhaust the server search with sufficient stock. It may neither commit nor prove a shortage.
+            player.getInventory().setItem(0, planks.stack());
+            var limited = new SearchBudget(() -> 0, 1, 1);
+            var outcome = CraftingService.create(player, sticks, false, limited);
+            helper.assertTrue(limited.exhausted(), "server did not charge the direct route to its state budget");
+            helper.assertValueEqual(outcome.code(), CraftingResultCode.SEARCH_BUDGET_EXCEEDED, "direct budget exhaustion");
+            helper.assertTrue(outcome.plan() == null && outcome.missing().isEmpty(), "exhaustion invented a plan or shortage");
+            helper.assertValueEqual(player.getInventory().countItem(Items.OAK_PLANKS), 2, "exhausted craft took planks");
+            helper.assertValueEqual(player.getInventory().countItem(Items.STICK), 0, "exhausted craft delivered sticks");
+        } finally { PlanningTestSupport.remove(player); }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = "minecraft", template = EMPTY)
     public static void fishingRodQuantityShortageCompletesAndReusesItsFullEvidence(GameTestHelper helper) {
         var player = PlanningTestSupport.player(helper);
         try {

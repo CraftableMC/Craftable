@@ -263,13 +263,19 @@ public final class ContinuationGameTests {
         var manager = player.getServer().getRecipeManager();
         var original = List.copyOf(manager.getRecipes());
         try {
-            // 延迟共享备用生产者已避免单木种超出内存预留；真实宽 OR 输入仍保留不同材料绑定，继续使用同一 16384 来源上限。
-            // Lazy, shared producer backups no longer make a single wood kind
-            // exceed the memory reserve. A real broad OR input still retains
-            // distinct material bindings; keep the same 16384-source bound.
+            // 完整路线不再为每层网格复制回滚账本。用 40 种真实木材绑定压满备用分支，来源仍为 16384 个。
+            // Full routes no longer copy rollback ledgers per grid. Stress backups with 40 wood variants at the same source cap.
             net.minecraft.world.item.Item[] wood = {Items.OAK_LOG, Items.BIRCH_LOG, Items.SPRUCE_LOG, Items.JUNGLE_LOG,
                     Items.ACACIA_LOG, Items.DARK_OAK_LOG, Items.MANGROVE_LOG, Items.CHERRY_LOG,
-                    Items.CRIMSON_STEM, Items.WARPED_STEM};
+                    Items.CRIMSON_STEM, Items.WARPED_STEM,
+                    Items.OAK_WOOD, Items.BIRCH_WOOD, Items.SPRUCE_WOOD, Items.JUNGLE_WOOD, Items.ACACIA_WOOD,
+                    Items.DARK_OAK_WOOD, Items.MANGROVE_WOOD, Items.CHERRY_WOOD, Items.CRIMSON_HYPHAE, Items.WARPED_HYPHAE,
+                    Items.STRIPPED_OAK_LOG, Items.STRIPPED_BIRCH_LOG, Items.STRIPPED_SPRUCE_LOG, Items.STRIPPED_JUNGLE_LOG,
+                    Items.STRIPPED_ACACIA_LOG, Items.STRIPPED_DARK_OAK_LOG, Items.STRIPPED_MANGROVE_LOG, Items.STRIPPED_CHERRY_LOG,
+                    Items.STRIPPED_CRIMSON_STEM, Items.STRIPPED_WARPED_STEM,
+                    Items.STRIPPED_OAK_WOOD, Items.STRIPPED_BIRCH_WOOD, Items.STRIPPED_SPRUCE_WOOD, Items.STRIPPED_JUNGLE_WOOD,
+                    Items.STRIPPED_ACACIA_WOOD, Items.STRIPPED_DARK_OAK_WOOD, Items.STRIPPED_MANGROVE_WOOD, Items.STRIPPED_CHERRY_WOOD,
+                    Items.STRIPPED_CRIMSON_HYPHAE, Items.STRIPPED_WARPED_HYPHAE};
             var plankRecipe = new net.minecraft.world.item.crafting.RecipeHolder<>(ResourceLocation.withDefaultNamespace("oak_planks"),
                     new net.minecraft.world.item.crafting.ShapelessRecipe("", net.minecraft.world.item.crafting.CraftingBookCategory.BUILDING,
                             new ItemStack(Items.OAK_PLANKS, 4), net.minecraft.core.NonNullList.of(
@@ -325,7 +331,7 @@ public final class ContinuationGameTests {
                 var grid = new java.util.ArrayList<ItemStack>(java.util.Collections.nCopies(entry.gridSize() * entry.gridSize(), ItemStack.EMPTY));
                 for (var requirement : entry.requirements())
                     grid.set(requirement.slot(), requirement.ingredient().getItems()[0].copyWithCount(1));
-                var predicted = input.assemble(entry, "0", grid);
+                var predicted = input.assemble(entry, "0", grid, java.util.Collections.nCopies(grid.size(), -1));
                 var actual = recipes.assemble(entry, "0", grid);
                 helper.assertTrue(predicted != null && actual != null, "ordinary assembly rejected: " + entry.id());
                 helper.assertTrue(ItemStack.matches(predicted.output(), actual.output()), "output mismatch: " + entry.id());

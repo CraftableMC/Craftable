@@ -71,7 +71,7 @@ public final class CraftablePayloadHandlers {
                 if (CraftableRequestLimiter.allowDetail(player.getUUID(), player.level().getGameTime()))
                     try (var lease = CraftableRequestLimiter.planning(player.getServer(), player.getUUID(), true)) {
                         if (lease.allowed()) result = CraftingService.preview(player, payload.request(), payload.choicePath(),
-                                payload.witness(), payload.revision(), lease::remaining);
+                                payload.witness(), payload.revision(), lease);
                     }
             }
             context.reply(new CraftingDetailPayloads.PreviewResponse(payload.menuId(), payload.revision(), result));
@@ -91,7 +91,7 @@ public final class CraftablePayloadHandlers {
             if (CraftableRequestLimiter.allowCreate(player.getUUID(), player.level().getGameTime()))
                 try (var lease = CraftableRequestLimiter.planning(player.getServer(), player.getUUID(), true)) {
                     if (lease.allowed()) {
-                        var result = CraftingService.confirm(player, payload.token(), payload.witness(), payload.revision(), lease::remaining);
+                        var result = CraftingService.confirm(player, payload.token(), payload.witness(), payload.revision(), lease);
                         refreshAfterAttempt(player);
                         var target = result.plan() == null ? payload.recipe() : result.plan().target();
                         context.reply(CreateRecipeResultPayload.from(target, payload.revision(), result));
@@ -151,7 +151,7 @@ public final class CraftablePayloadHandlers {
                     return;
                 }
                 var result = CraftingService.attempt(player, payload.recipeId(), payload.requestId(),
-                        payload.precedingPress(), payload.allowDrops(), payload.partialPolicy(), lease::remaining);
+                        payload.precedingPress(), payload.allowDrops(), payload.partialPolicy(), lease);
                 // 尝试结束无论成功与否都只安排受预算约束的重新捕获；回应并不成为下一次尝试的材料快照。
                 // Any completed attempt only schedules budgeted recapture, successful or not; its reply never becomes the next attempt's input snapshot.
                 refreshAfterAttempt(player);

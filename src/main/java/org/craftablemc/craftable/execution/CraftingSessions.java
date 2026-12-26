@@ -115,20 +115,20 @@ public final class CraftingSessions {
         return browsing == null ? Long.MIN_VALUE : browsing.validUntil;
     }
 
-    static FailureEvidence failure(ServerPlayer player, Object identity) {
+    static FailureEvidence failure(ServerPlayer player, CraftingService.SearchInputs inputs) {
         var state = state(player);
         var evidence = state.failure;
         long now = player.level().getGameTime();
-        if (evidence != null && (!evidence.identity.equals(identity) || now < evidence.tick || now - evidence.tick > 40))
+        if (evidence != null && (now < evidence.tick || now - evidence.tick > 40 || !evidence.identity.equals(inputs.identity())))
             state.failure = null;
         return state.failure;
     }
 
-    static void rememberFailure(ServerPlayer player, Object identity,
+    static void rememberFailure(ServerPlayer player, CraftingService.SearchInputs inputs,
             org.craftablemc.craftable.planner.CraftSearch.Reachability scope,
             org.craftablemc.craftable.planner.CraftSearch.FullEvidence evidence) {
         state(player).failure = evidence == null ? null
-                : new FailureEvidence(identity, player.level().getGameTime(), scope, evidence);
+                : new FailureEvidence(inputs.identity(), player.level().getGameTime(), scope, evidence);
     }
 
     record FailureEvidence(Object identity, long tick,

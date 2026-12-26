@@ -47,12 +47,18 @@ public record CraftPlan(ResourceLocation target, int requestedBatches, int compl
     public boolean hasMaterialChange() {
         var delta = new java.util.HashMap<ResourceLedger.Key, Long>();
         for (var extraction : extractions)
-            delta.merge(ResourceLedger.Key.of(extraction.expected()), -(long) extraction.count(), Long::sum);
+            count(delta, extraction.expected(), -extraction.count());
         for (var stack : primary)
-            if (!stack.isEmpty()) delta.merge(ResourceLedger.Key.of(stack), (long) stack.getCount(), Long::sum);
+            if (!stack.isEmpty()) count(delta, stack, stack.getCount());
         for (var stack : surplus)
-            if (!stack.isEmpty()) delta.merge(ResourceLedger.Key.of(stack), (long) stack.getCount(), Long::sum);
-        return delta.values().stream().anyMatch(count -> count != 0);
+            if (!stack.isEmpty()) count(delta, stack, stack.getCount());
+        for (long count : delta.values()) if (count != 0) return true;
+        return false;
+    }
+
+    private static void count(HashMap<ResourceLedger.Key, Long> delta, ItemStack stack, int change) {
+        var key = ResourceLedger.Key.of(stack);
+        delta.put(key, delta.getOrDefault(key, 0L) + change);
     }
 
     /** 这里只承载非可信路线：不传成品、制造数量、世界坐标或容器写入指令。
@@ -189,7 +195,12 @@ public record CraftPlan(ResourceLocation target, int requestedBatches, int compl
                 missing.stream().map(m -> List.of(m.path(), m.count(), stackKeys(m.alternatives()))).toList(), safePartial);
     }
 
-    public static List<Object> stackKeys(List<ItemStack> stacks) { return stacks.stream().map(CraftPlan::stackKey).toList(); }
+    public static List<Object> stackKeys(List<ItemStack> stacks) {
+        if (stacks.isEmpty()) return List.of();
+        var keys = new ArrayList<Object>(stacks.size());
+        for (var stack : stacks) keys.add(stackKey(stack));
+        return List.copyOf(keys);
+    }
     private static Object stackKey(ItemStack stack) {
         return List.of(stack.getItem(), stack.getComponentsPatch(), stack.getCount());
     }
@@ -197,7 +208,10 @@ public record CraftPlan(ResourceLocation target, int requestedBatches, int compl
     @Override public List<ItemStack> surplus() { return copies(surplus); }
 
     public static List<ItemStack> copies(List<ItemStack> values) {
-        return values.stream().map(ItemStack::copy).toList();
+        if (values.isEmpty()) return List.of();
+        var copies = new ArrayList<ItemStack>(values.size());
+        for (var stack : values) copies.add(stack.copy());
+        return List.copyOf(copies);
     }
 
     public record Step(RecipeHolder<?> recipe, String path, int gridSize,
@@ -217,7 +231,9 @@ public record CraftPlan(ResourceLocation target, int requestedBatches, int compl
             }
             inputs = copies(inputs);
             output = output.copy();
-            remainders = copies(remainders.stream().filter(s -> !s.isEmpty()).toList());
+            var returns = new ArrayList<ItemStack>();
+            for (var stack : remainders) if (!stack.isEmpty()) returns.add(stack.copy());
+            remainders = List.copyOf(returns);
             inputOrigins = List.copyOf(inputOrigins);
         }
         @Override public List<ItemStack> inputs() { return copies(inputs); }

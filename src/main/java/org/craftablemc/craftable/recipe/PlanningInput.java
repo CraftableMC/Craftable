@@ -153,10 +153,11 @@ public final class PlanningInput {
     public List<CraftingRecipes.Entry> entries() { return index.valueOrdered; }
     public List<CraftingRecipes.Entry> reachableEntries() { return index.reachableEntries(furnaceMask); }
     public List<CraftingRecipes.Entry> producing(Ingredient ingredient) {
+        if (fullySupported()) return index.producing(ingredient);
         return index.producing(ingredient).stream().filter(e -> index.valueRecipes.contains(e.id())).toList();
     }
     public boolean hasUnsupportedProducer(Ingredient ingredient) {
-        return index.producing(ingredient).stream().anyMatch(e -> !index.valueRecipes.contains(e.id()));
+        return !fullySupported() && index.producing(ingredient).stream().anyMatch(e -> !index.valueRecipes.contains(e.id()));
     }
     public Object generation() { return index; }
     public String fingerprint() { return index.planningFingerprint; }
@@ -267,13 +268,7 @@ public final class PlanningInput {
             return changed;
         }
         if (reachable.contains(entry.output().getItem()) && !index.returningRecipes.contains(entry.id())) return false;
-        for (var requirement : entry.requirements()) {
-            boolean any = false;
-            for (var option : requirement.ingredient().getItems()) {
-                if (reachable.contains(option.getItem())) { any = true; break; }
-            }
-            if (!any) return false;
-        }
+        if (!inputsReachable(entry, reachable)) return false;
         boolean changed = reachable.add(entry.output().getItem());
         for (var requirement : entry.requirements()) for (var option : requirement.ingredient().getItems()) {
             if (!reachable.contains(option.getItem())) continue;
@@ -281,6 +276,19 @@ public final class PlanningInput {
             if (remainder != null && !remainder.isEmpty()) changed |= reachable.add(remainder.getItem());
         }
         return changed;
+    }
+
+    /** 每组原料至少有一种可达。数量、权限和实际占用留给逐槽绑定与复验。
+     * Each ingredient has a reachable option. Binding and validation still check quantities, permissions and use. */
+    public boolean inputsReachable(CraftingRecipes.Entry entry, Set<Item> reachable) {
+        for (var requirement : entry.requirements()) {
+            boolean any = false;
+            for (var option : requirement.ingredient().getItems()) {
+                if (reachable.contains(option.getItem())) { any = true; break; }
+            }
+            if (!any) return false;
+        }
+        return true;
     }
 
     /** 嵌套精确逆变换无法补缺口，因为它先需要父配方将产出的材料；已有库存由搜索直接消耗。
@@ -320,7 +328,7 @@ public final class PlanningInput {
     /** 只组装已证明支持的规范网格，并复制步骤值；这是纯模型一致性检查，不能代替服务端活配方复验。
      * Assemble only a supported canonical grid into copied step values; this pure model consistency
      * check never replaces live server recipe revalidation. */
-    public CraftPlan.Step assemble(CraftingRecipes.Entry entry, String path, List<ItemStack> grid) {
+    public CraftPlan.Step assemble(CraftingRecipes.Entry entry, String path, List<ItemStack> grid, List<Integer> origins) {
         if (entry.station() != null) {
             if (unavailable(entry) != null || !entry.validProcessingInputs(grid)) return null;
             var remainders = entry.processingRemainders();
@@ -329,7 +337,7 @@ public final class PlanningInput {
                 if (fuel == null) return null;
                 if (!fuel.remainder().isEmpty()) remainders.add(fuel.remainder());
             }
-            return new CraftPlan.Step(entry.holder(), path, 1, grid, entry.output(), remainders);
+            return new CraftPlan.Step(entry.holder(), path, 1, grid, entry.output(), remainders, origins);
         }
         if (unavailable(entry) != null || grid.size() != entry.gridSize() * entry.gridSize()) return null;
         // 搜索始终绑定规范配方网格；镜像/玩家网格属于服务端匹配职责，不在本地再造配方匹配器。
@@ -351,6 +359,6 @@ public final class PlanningInput {
                 if (!remainder.isEmpty()) remainders.add(remainder.copy());
             }
         }
-        return new CraftPlan.Step(entry.holder(), path, entry.gridSize(), grid, entry.output(), remainders);
+        return new CraftPlan.Step(entry.holder(), path, entry.gridSize(), grid, entry.output(), remainders, origins);
     }
 }

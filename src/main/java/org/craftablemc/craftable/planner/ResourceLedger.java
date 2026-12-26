@@ -103,7 +103,12 @@ public final class ResourceLedger {
     }
 
     boolean hasProtected(Ingredient ingredient) {
-        return sources.stream().anyMatch(s -> CraftingRecipes.protectedStack(s.stack) && ingredient.test(s.stack) && !CraftingRecipes.matchesInput(ingredient, s.stack));
+        for (var source : sources) {
+            var stack = source.stack;
+            if (CraftingRecipes.protectedStack(stack) && ingredient.test(stack) && !CraftingRecipes.matchesInput(ingredient, stack))
+                return true;
+        }
+        return false;
     }
 
     java.util.Set<Item> availableItems() {
@@ -266,6 +271,9 @@ public final class ResourceLedger {
     record Taken(int source, int lot, ItemStack stack) {}
     record Key(Item item, DataComponentPatch components) {
         static Key of(ItemStack stack) { return new Key(stack.getItem(), stack.getComponentsPatch()); }
+        // 首次现货匹配就在计时区内。保持 record 的逐字段相等性，省去首次哈希时的动态链接。
+        // First stock matching is timed. Keep record equality and avoid linking a generated hash on first use.
+        @Override public int hashCode() { return 31 * item.hashCode() + components.hashCode(); }
     }
 
     /** 物理源的复制值；稳定引用只标识来源，不授予重新访问或扣除物品的权限。
