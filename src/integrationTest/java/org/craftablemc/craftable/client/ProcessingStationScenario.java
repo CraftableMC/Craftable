@@ -142,7 +142,7 @@ final class ProcessingStationScenario {
                 .getRecipes().stream().anyMatch(holder -> holder.id().equals(recipe))).findFirst().orElse(null);
     }
 
-    private static void pressCreate(Minecraft mc, RecipeButton button) throws ReflectiveOperationException {
+    static void pressCreate(Minecraft mc, RecipeButton button) throws ReflectiveOperationException {
         var book = (RecipeBookComponentAccessor) RecipeBookProjection.component(mc.screen);
         book.craftable$getSearchBox().setFocused(false);
         // 只设置原版悬停观察点，制作目标仍由正常按键处理器和服务端决定。
@@ -154,7 +154,7 @@ final class ProcessingStationScenario {
         var press = new ScreenEvent.KeyPressed.Pre(mc.screen, key, 0, 0);
         RecipeBookInputHandler.onKeyPressed(press);
         RecipeBookInputHandler.onKeyReleased(new ScreenEvent.KeyReleased.Pre(mc.screen, key, 0, 0));
-        require(press.isCanceled(), "C was not routed through the brewing recipe button");
+        require(press.isCanceled(), "C was not routed through the hovered recipe button");
     }
 
     private static void require(boolean condition, String message) { if (!condition) throw new AssertionError(message); }

@@ -12,6 +12,8 @@ import org.craftablemc.craftable.config.CraftableServerConfig;
 import org.craftablemc.craftable.config.CraftableClientConfig;
 import org.craftablemc.craftable.config.DirectPreparationPolicy;
 import org.craftablemc.craftable.network.CraftingDetailPayloads;
+import org.craftablemc.craftable.planner.CraftSearch;
+import org.craftablemc.craftable.planner.SearchBudget;
 import org.craftablemc.craftable.client.recipebook.ClientBrowsePlanner;
 import org.craftablemc.craftable.client.recipebook.RecipeBookStatusHandler;
 
@@ -38,7 +40,9 @@ final class BrowsingScenario {
     private int personalSample, personalPhase, personalMatrices, matrixCatalogBuilds;
     private long personalPreviousScope;
     private boolean personalChanged;
-    private org.craftablemc.craftable.planner.CraftSearch personalSearch;
+    private CraftSearch personalSearch;
+    private int personalSlices;
+    private SearchBudget fullBudget, partialBudget;
     private boolean overlayPolicyChecked;
     private int overlayPolicyPhase, overlayCatalogBuilds;
     private long overlayOldScope;
@@ -249,16 +253,26 @@ final class BrowsingScenario {
             // EXPLICIT_SAFE keeps diagnostics readable under personal NEVER.
             var request = new org.craftablemc.craftable.planner.CraftRequest(ResourceLocation.parse("minecraft:stick"), 3,
                     true, false, org.craftablemc.craftable.planner.CraftRequest.PartialPolicy.EXPLICIT_SAFE, java.util.Map.of());
-            personalSearch = new org.craftablemc.craftable.planner.CraftSearch(input, request, live.sources(),
-                    org.craftablemc.craftable.planner.SearchBudget.resumable(8_000_000L), live.maxPlanSteps(),
+            // 独立样例不复用浏览闭包。两个预算都跟随本次搜索跨 tick 累计，记录剩余额度以区分超限阶段。
+            // This fixture owns its closure. Keep both cumulative budgets across ticks to distinguish which phase ran out.
+            fullBudget = SearchBudget.resumable(8_000_000L);
+            partialBudget = SearchBudget.resumable(8_000_000L);
+            personalSlices = 0;
+            personalSearch = new CraftSearch(input, request, live.sources(), fullBudget, live.maxPlanSteps(),
                     plan -> org.craftablemc.craftable.execution.MainInventoryInsertion.simulate(live.inventory(),
                             live.inventoryMaximum(), plan, live.playerReferences(), live.references(), false).failure())
-                    .withDiagnosticBudget(org.craftablemc.craftable.planner.SearchBudget.resumable(8_000_000L));
+                    .withDiagnosticBudget(partialBudget);
         }
+        personalSlices++;
         var result = personalSearch.advance(2_000_000L);
         if (result.isEmpty()) return false;
+        if (personalSample == 0 || result.get().plan().isEmpty()) {
+            Craftable.LOGGER.info("BROWSE_POLICY_SAMPLE case={} policy={}/{} code={} states={} fullLeftNs={} partialLeftNs={} fullStates={} partialStates={} slices={}",
+                    personalMatrices + 1, expectedPolicy.mode(), personal, result.get().code(), personalSearch.visitedStates(),
+                    fullBudget.remainingNanos(), partialBudget.remainingNanos(), fullBudget.states(), partialBudget.states(), personalSlices);
+        }
         var plan = result.get().plan().orElseThrow(() -> new AssertionError("Real personal-mode partial fixture did not finish: "
-                + expectedPolicy.mode() + "/" + personal + ": " + result.get().code()));
+                + expectedPolicy.mode() + "/" + personal + ", case " + (personalMatrices + 1) + ": " + result.get().code()));
         boolean expectedSafe = effective.allowsWithoutConfirmation(ResourceLocation.parse("minecraft:oak_planks"))
                 && effective.allowsWithoutConfirmation(ResourceLocation.parse("minecraft:stick"));
         require(plan.partial() && plan.primary().stream().anyMatch(stack -> stack.is(Items.STICK))

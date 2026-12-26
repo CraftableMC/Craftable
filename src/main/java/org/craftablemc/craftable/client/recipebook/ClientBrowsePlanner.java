@@ -5,13 +5,16 @@ import java.util.List;
 import java.util.Map;
 import javax.annotation.Nullable;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ReceivingLevelScreen;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.item.crafting.RecipeManager;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.ScreenEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.craftablemc.craftable.Craftable;
 import org.craftablemc.craftable.client.ClientRequestSequence;
@@ -34,7 +37,11 @@ import org.craftablemc.craftable.workstation.WorkstationCapability;
 @EventBusSubscriber(modid = Craftable.MOD_ID, value = Dist.CLIENT)
 public final class ClientBrowsePlanner {
     private static final PlanningInput.Catalog CATALOG = new PlanningInput.Catalog();
-    private static Object connection, recipeCollection, generation = new Object(), menu;
+    private static Object connection, level, recipeCollection, generation = new Object(), menu;
+    private static boolean versionBound;
+    private static final long LOADING_SLICE = 24_000_000L;
+    private static final long LOADING_TOTAL = 400_000_000L;
+    private static long loadingRemaining;
     private static long recipeVersion = -1, revision, sentAt = Long.MIN_VALUE;
     private static int menuId;
     private static final Turns TURNS = new Turns();
@@ -81,6 +88,63 @@ public final class ClientBrowsePlanner {
         }
     }
 
+    /** 登录时注册表已绑定，配方尚未替换。只在本连接收到配方后提前处理静态数据，绝不等包或申请租约。
+     * Login has bound registries but no recipes yet. Start static work on this connection's recipe packet only.
+     * Never wait for another packet or request a browsing lease here. */
+    public static void recipesSynced(RecipeManager manager) {
+        var mc = Minecraft.getInstance();
+        if (mc.level == null || mc.getConnection() == null || manager != mc.level.getRecipeManager()) return;
+        observeWorld(mc);
+        recipeCollection = manager.getRecipes();
+        recipesChanged();
+        if (mc.screen instanceof ReceivingLevelScreen) {
+            loadingRemaining = LOADING_TOTAL;
+            warmDuringLoad(mc, LOADING_SLICE);
+        }
+    }
+
+    // 在原版判断能否关掉加载界面之前推进一片。大目录用完加载额度后，仍由正常 tick 接着同一游标做。
+    // Advance before vanilla can dismiss its loading screen. Large catalogs continue at the same cursor on regular ticks.
+    @SubscribeEvent
+    public static void loadingTick(ClientTickEvent.Pre event) {
+        if (loadingRemaining > 0) warmDuringLoad(Minecraft.getInstance(), LOADING_SLICE);
+    }
+
+    // 本机重连有时只留下两个 tick。关屏时可再用一小段剩余额度，不等同步，也不要求建完。
+    // A local reconnect may leave just two ticks. Spend a bounded part of the balance on close, never wait for packets or completion.
+    @SubscribeEvent
+    public static void loadingFinished(ScreenEvent.Closing event) {
+        if (loadingRemaining > 0 && event.getScreen() instanceof ReceivingLevelScreen) {
+            warmDuringLoad(Minecraft.getInstance(), 80_000_000L);
+            loadingRemaining = 0;
+        }
+    }
+
+    private static void warmDuringLoad(Minecraft mc, long slice) {
+        if (!(mc.screen instanceof ReceivingLevelScreen) || mc.level != level || connection != mc.getConnection()
+                || recipeCollection != mc.level.getRecipeManager().getRecipes()
+                || !RecipeBookProjection.modeAllowed() || !CraftableClientConfig.recipeBookEnhancementsEnabled()) {
+            loadingRemaining = 0;
+            return;
+        }
+        long start = System.nanoTime();
+        advanceCatalog(mc, mc.level.getRecipeManager().getRecipes(), start, Math.min(loadingRemaining, slice));
+        loadingRemaining = CATALOG.state() == PlanningInput.Catalog.State.BUILDING
+                ? loadingRemaining - (System.nanoTime() - start) : 0;
+    }
+
+    private static void observeWorld(Minecraft mc) {
+        if (connection != mc.getConnection()) {
+            disconnect();
+            connection = mc.getConnection();
+        } else if (level != mc.level) {
+            // 换维度可复用同一连接的配方，但资源和菜单授权不能带过去。
+            // A dimension change can reuse the connection's recipes, never its inventory or menu authority.
+            invalidate();
+        }
+        level = mc.level;
+    }
+
     @SubscribeEvent
     public static void tick(ClientTickEvent.Post event) {
         long sliceStart = System.nanoTime();
@@ -96,8 +160,9 @@ public final class ClientBrowsePlanner {
             if (connection != null) disconnect();
             return;
         }
-        if (connection != mc.getConnection()) { disconnect(); connection = mc.getConnection(); }
+        observeWorld(mc);
         var collection = mc.level.getRecipeManager().getRecipes();
+        if (recipeCollection == null && collection.isEmpty()) return;
         if (recipeCollection != collection) { recipeCollection = collection; recipesChanged(); }
         boolean enabled = RecipeBookProjection.modeAllowed() && CraftableClientConfig.recipeBookEnhancementsEnabled();
         boolean open = enabled && (RecipeBookProjection.component(mc.screen) != null
@@ -106,7 +171,7 @@ public final class ClientBrowsePlanner {
             closeView();
             // 中文：只预热已同步的静态目录。资源请求、搜索和授权仍由实际页面驱动。
             // Warm only the synced static catalog. Resource requests, search and authority still require an active view.
-            if (enabled && !collection.isEmpty()) advanceCatalog(mc, collection, sliceStart);
+            if (enabled && !collection.isEmpty()) advanceCatalog(mc, collection, sliceStart, 2_000_000L);
             return;
         }
         if (menu != mc.player.containerMenu) {
@@ -154,7 +219,7 @@ public final class ClientBrowsePlanner {
         }
         boolean fresh = grant != null && snapshot != null && grant.session().equals(snapshot.session())
                 && grant.resources() == snapshot.resources() && matchesRules(snapshot, grant) && now <= grant.expires();
-        if ((grant != null || !collection.isEmpty()) && advanceCatalog(mc, collection, sliceStart)) {
+        if ((grant != null || !collection.isEmpty()) && advanceCatalog(mc, collection, sliceStart, 2_000_000L)) {
             ClientRecipeStatusStore.authorizeLocal(false);
             return;
         }
@@ -199,10 +264,10 @@ public final class ClientBrowsePlanner {
 
     /** 构建中只用本 tick 剩余预算，调用者将搜索留到下一 tick。
      * In-progress builds use only the remaining tick budget and the caller defers search until the next tick. */
-    private static boolean advanceCatalog(Minecraft mc, Collection<RecipeHolder<?>> recipes, long sliceStart) {
+    private static boolean advanceCatalog(Minecraft mc, Collection<RecipeHolder<?>> recipes, long sliceStart, long allowance) {
         CATALOG.observe(connection, generation, recipes, mc.level.registryAccess());
         if (CATALOG.state() != PlanningInput.Catalog.State.BUILDING) return false;
-        long remaining = 2_000_000L - (System.nanoTime() - sliceStart);
+        long remaining = allowance - (System.nanoTime() - sliceStart);
         if (remaining > 0) CATALOG.advance(remaining);
         return true;
     }
@@ -367,6 +432,7 @@ public final class ClientBrowsePlanner {
     public static boolean ready() {
         var mc = Minecraft.getInstance();
         return input != null && closure != null && snapshot != null && grant != null && mc.level != null
+                && mc.level == level && mc.getConnection() == connection
                 && personalMode == CraftableClientConfig.partialMode()
                 && policy == snapshot.directPreparation().executionPolicy().restrict(CraftableClientConfig.partialPolicy())
                 && snapshot.session().equals(grant.session()) && snapshot.resources() == grant.resources()
@@ -659,12 +725,15 @@ public final class ClientBrowsePlanner {
         if (snapshot != null && snapshot.session().equals(value.session()) && value.resources() < snapshot.resources()) return;
         // 中文：首个租约只绑定服务端版本，复用按本地同步世代预热的目录。使用前仍核对指纹。
         // The first lease binds the server version to the prewarmed local catalog. Consumption still checks the fingerprint.
-        if (recipeVersion >= 0 && recipeVersion != value.recipes()) {
+        // 本地重载后保留旧版本下界拒绝迟到包，新目录只绑定一次。服务端单独换代仍须退役旧数据。
+        // Retain the version floor across local reloads, but bind the fresh catalog only once. A server-only change still invalidates it.
+        if (versionBound && recipeVersion != value.recipes()) {
             generation = new Object(); CATALOG.clear(); input = null;
             ClientRecipeStatusStore.beginLocal(); // 中文：配方重载不同于库存刷新。 English: A recipe reload is not an inventory refresh.
             resetCalculations();
         }
         recipeVersion = value.recipes();
+        versionBound = true;
         grant = value;
         org.craftablemc.craftable.client.menu.AmbientInventoryEvents.receiveRules(value.settings(), value.workbench());
         if (snapshot != null && (!snapshot.session().equals(value.session()) || snapshot.resources() != value.resources())) {
@@ -706,7 +775,8 @@ public final class ClientBrowsePlanner {
 
     private static boolean accepts(int id, long version) {
         var mc = Minecraft.getInstance();
-        return menu != null && mc.player != null && mc.player.containerMenu == menu && id == menuId && version == revision;
+        return mc.level != null && mc.level == level && mc.getConnection() == connection
+                && menu != null && mc.player != null && mc.player.containerMenu == menu && id == menuId && version == revision;
     }
 
     private static boolean matchesRules(BrowsingSnapshot values, CraftingDetailPayloads.BrowseLease lease) {
@@ -782,6 +852,8 @@ public final class ClientBrowsePlanner {
     }
 
     public static void recipesChanged() {
+        loadingRemaining = 0;
+        versionBound = false;
         generation = new Object(); CATALOG.clear(); input = null;
         invalidate();
     }
@@ -803,7 +875,9 @@ public final class ClientBrowsePlanner {
     }
 
     public static void disconnect() {
-        closeView(); CATALOG.clear(); connection = recipeCollection = null; recipeVersion = -1;
+        closeView(); CATALOG.clear(); connection = level = recipeCollection = null; recipeVersion = -1;
+        loadingRemaining = 0;
+        versionBound = false;
         generation = new Object(); foreground = hidden = hovered = List.of();
         ClientRecipeStatusStore.clear();
     }

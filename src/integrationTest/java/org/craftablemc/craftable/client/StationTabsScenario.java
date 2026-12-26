@@ -55,6 +55,7 @@ final class StationTabsScenario {
     private enum Phase { LOAD, OPEN, SEARCH, HOVER, GRAPH, CHOICES, FIRST, LAST, BREW, BREW_FRAME, RESTORED }
     private Phase phase = Phase.LOAD;
     private int frames, savedScale = -1;
+    private int buildsBeforeReload;
     private long captureAfter;
     private Pack pack;
     private List<String> previous;
@@ -84,6 +85,7 @@ final class StationTabsScenario {
                 savedScale = mc.options.guiScale().get();
                 mc.options.guiScale().set(3);
                 mc.resizeDisplay();
+                buildsBeforeReload = ClientBrowsePlanner.catalogBuilds();
                 load(mc);
                 next(Phase.OPEN);
             }
@@ -100,6 +102,10 @@ final class StationTabsScenario {
             }
             case SEARCH -> {
                 if (!ClientBrowsePlanner.ready() || frames < 2) return false;
+                // 标签、配方和新版租约属于同一次重载。首次授权不能再建一份静态目录。
+                // Tags, recipes and the new lease belong to one reload. First use must not build the catalog again.
+                require(ClientBrowsePlanner.catalogBuilds() == buildsBeforeReload + 1,
+                        "Reload did not replace the catalog exactly once before the first authorized query");
                 var button = ProcessingStationScenario.button(mc, AWKWARD);
                 require(button != null, "Reloaded recipe book lost the native Awkward Potion");
                 var collection = button.getCollection();

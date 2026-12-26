@@ -33,6 +33,7 @@ import net.neoforged.neoforge.client.event.ToastAddEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.craftablemc.craftable.Craftable;
+import org.craftablemc.craftable.api.CraftingResultCode;
 import org.craftablemc.craftable.client.recipebook.ClientBrowsePlanner;
 import org.craftablemc.craftable.api.CraftingStatus;
 import org.craftablemc.craftable.client.menu.AmbientInventoryScreen;
@@ -94,6 +95,8 @@ public final class InventoryClientSmoke {
     private static long quietSequence;
     private static long previewStart;
     private static int prewarmedCatalogBuilds;
+    private static long inventoryOpened;
+    private static boolean firstLease, firstPreview;
     private static final RepeatCraftScenario repeatCraft = new RepeatCraftScenario();
     private static final MenuMoveScenario menuMoves = new MenuMoveScenario();
     private static final LateConfirmationScenario lateConfirmation = new LateConfirmationScenario();
@@ -152,12 +155,15 @@ public final class InventoryClientSmoke {
                     configured = true;
                 });
                 advance(Step.OPEN_INVENTORY);
-            } else if (step == Step.OPEN_INVENTORY && configured && age > 60) {
-                // 中文：检查真实进世界后的目录。首次打开背包前只有静态知识，尚无动态浏览授权。
-                // Check the live join path: only static knowledge exists before the first inventory screen.
-                require(mc.screen == null && ClientBrowsePlanner.catalogReady() && !ClientBrowsePlanner.ready(),
+            } else if (step == Step.OPEN_INVENTORY && configured && mc.screen == null) {
+                // 首次可操作就打开背包，不等目录，也不等固定 tick。此时不能已有动态授权或搜索。
+                // Open at first control without a tick delay or readiness wait. No grant or search should precede this.
+                CatalogLifecycleProbe.sample("inventory");
+                require(ClientBrowsePlanner.catalogReady() && ClientBrowsePlanner.catalogBuilds() == 1
+                                && !ClientBrowsePlanner.ready() && ClientBrowsePlanner.searches() == 0,
                         "Static recipe catalog was not ready in the world before opening inventory, or already granted browse access");
                 prewarmedCatalogBuilds = ClientBrowsePlanner.catalogBuilds();
+                inventoryOpened = System.nanoTime();
                 mc.player.getRecipeBook().setOpen(RecipeBookType.CRAFTING, true);
                 mc.player.getRecipeBook().setFiltering(RecipeBookType.CRAFTING, false);
                 // 中文：使用真实原版配方书开关；仅改客户端标志会被首个解锁包的服务端设置覆盖，折叠页面并合法停止需求。
@@ -174,18 +180,40 @@ public final class InventoryClientSmoke {
                 ((RecipeBookComponentAccessor) book).craftable$getSearchBox().setValue(Items.STICK.getDescription().getString());
                 book.recipesUpdated();
                 advance(Step.VERIFY_CHEST_PREVIEW);
-            } else if (step == Step.VERIFY_CHEST_PREVIEW && age > 80) {
+            } else if (step == Step.VERIFY_CHEST_PREVIEW) {
+                var bamboo = ResourceLocation.withDefaultNamespace("stick_from_bamboo_item");
+                if (!firstLease && ClientBrowsePlanner.ready()) {
+                    firstLease = true;
+                    Craftable.LOGGER.info("FIRST_INVENTORY authorizedMs={}", (System.nanoTime() - inventoryOpened) / 1e6);
+                }
+                boolean oakKnown = ClientRecipeStatusStore.lifecycle(STICK) == ClientRecipeStatusStore.Lifecycle.KNOWN;
+                boolean bambooKnown = ClientRecipeStatusStore.lifecycle(bamboo) == ClientRecipeStatusStore.Lifecycle.KNOWN;
+                if (!firstPreview && oakKnown) {
+                    firstPreview = true;
+                    Craftable.LOGGER.info("FIRST_INVENTORY previewMs={} reason={}", (System.nanoTime() - inventoryOpened) / 1e6,
+                            ClientRecipeStatusStore.reason(STICK));
+                }
+                // 两条路线分别等到首个结论。超限本身也是结论，不能等后续刷新把它盖掉。
+                // Check the first verdict on each route. A limited verdict must not be hidden by a later refresh.
+                if (oakKnown) require(ClientRecipeStatusStore.reason(STICK) == CraftingResultCode.CREATED,
+                        "Chest plank preview: " + ClientRecipeStatusStore.reason(STICK));
+                if (bambooKnown) require(ClientRecipeStatusStore.reason(bamboo) == CraftingResultCode.MISSING_INGREDIENTS,
+                        "Absent bamboo preview: " + ClientRecipeStatusStore.reason(bamboo));
+                if (age <= 80 && (!oakKnown || !bambooKnown)) return;
                 var button = button();
-                Craftable.LOGGER.warn("INVENTORY_CLIENT stick status={} reason={} lifecycle={} generation={}",
+                Craftable.LOGGER.warn("INVENTORY_CLIENT stick status={} reason={} lifecycle={} generation={} searches={} slices={} builds={} bamboo={}/{}",
                         RecipeButtonTargetResolver.status(button), ClientRecipeStatusStore.reason(STICK),
-                        ClientRecipeStatusStore.lifecycle(STICK), ClientRecipeStatusStore.revision());
+                        ClientRecipeStatusStore.lifecycle(STICK), ClientRecipeStatusStore.revision(),
+                        ClientBrowsePlanner.searches(), ClientBrowsePlanner.slices(), ClientBrowsePlanner.catalogBuilds(),
+                        ClientRecipeStatusStore.lifecycle(bamboo), ClientRecipeStatusStore.reason(bamboo));
                 require(RecipeButtonTargetResolver.status(button) == CraftingStatus.CRAFTABLE, "Chest-only stick not craftable");
+                require(oakKnown && bambooKnown, "Both stick routes must have a verdict on the same snapshot");
                 require(button.getCollection().hasCraftable(), "Vanilla collection not craftable");
                 require(RecipeButtonTargetResolver.preferredRecipe(button).id().equals(STICK), "Wrong recipe variant selected");
                 require(ClientBrowsePlanner.catalogBuilds() == prewarmedCatalogBuilds,
                         "The first browse lease rebuilt the prewarmed recipe catalog");
                 Screenshot.grab(mc.gameDirectory, "inventory-smoke-craftable.png", mc.getMainRenderTarget(), ignored -> {});
-                PacketDistributor.sendToServer(new CreateRecipeRequestPayload(STICK, ClientRequestSequence.next(), -1, true, org.craftablemc.craftable.planner.CraftRequest.PartialPolicy.EXPLICIT_SAFE));
+                ProcessingStationScenario.pressCreate(mc, button);
                 advance(Step.VERIFY_FIRST_CREATE);
             } else if (step == Step.VERIFY_FIRST_CREATE && age > 40) {
                 if (firstCreateOutcome == null) {

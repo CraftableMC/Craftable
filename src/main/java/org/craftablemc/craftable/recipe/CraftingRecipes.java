@@ -139,8 +139,10 @@ public final class CraftingRecipes {
      * Replace an entire static generation on the game thread; fingerprint/read disk only in lifecycle
      * events, invalidating the old I/O epoch before publishing the new index. */
     private static Index refresh(MinecraftServer server, boolean lifecycle) {
+        long start = System.nanoTime();
         var old = INDEXES.get(server);
         var next = new Index(server);
+        long indexed = System.nanoTime();
         next.cache = old == null ? null : old.cache;
         if (lifecycle && next.cache == null) next.cache = new RecipeKnowledgeCache(
                 server.getWorldPath(LevelResource.ROOT).resolve("craftable/cache/recipe-knowledge-v1.json"),
@@ -150,7 +152,6 @@ public final class CraftingRecipes {
         // Only lifecycle calls fingerprint/read disk. An unexpected runtime
         // recipe replacement falls back to memory; a C request never does I/O.
         if (lifecycle) {
-            long start = System.nanoTime();
             next.fingerprint = next.fingerprint(server);
             if (next.fingerprint != null) {
                 var snapshot = old != null && next.fingerprint.equals(old.fingerprint)
@@ -160,8 +161,8 @@ public final class CraftingRecipes {
                 if (snapshot != null && !restored)
                     Craftable.LOGGER.info("Craftable knowledge: rejected incomplete or incompatible relations");
             }
-            Craftable.LOGGER.info("Craftable knowledge: generation recipes={} restored={} setupMs={}",
-                    next.ordered.size(), next.knowledge.size(), (System.nanoTime() - start) / 1e6);
+            Craftable.LOGGER.info("Craftable knowledge: generation recipes={} restored={} setupMs={} indexMs={}",
+                    next.ordered.size(), next.knowledge.size(), (System.nanoTime() - start) / 1e6, (indexed - start) / 1e6);
         }
         INDEXES.put(server, next);
         return next;
