@@ -10,6 +10,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.ComponentUtils;
 import net.minecraft.resources.ResourceLocation;
@@ -93,7 +94,9 @@ public final class CraftingPlanOverlay extends Screen {
     private Map<String, Object> displayedAlternativeGroups = Map.of();
     private final List<Component> rows = new ArrayList<>();
     private List<Component> shortfalls = List.of();
-    private Component costSummary = Component.empty();
+    private String costSummary = "";
+    private Language costLanguage;
+    private int firstCostLine;
     private final List<net.minecraft.util.FormattedCharSequence> wrappedRows = new ArrayList<>();
     private Component notice = Component.empty();
 
@@ -644,25 +647,72 @@ public final class CraftingPlanOverlay extends Screen {
     }
 
     private void rebuildRows() {
+        costLanguage = Language.getInstance();
         rows.clear();
         wrappedRows.clear();
         // 缩放时即使正在重算，清单也要与仍显示的物品链来自同一份投影。
         // Even during a resize with a preview pending, use the same projection as the visible graph.
         var view = displayedView;
         if (view == null) return;
+        // 只取整单结算。部分准备的交付物属于主产物，丢出的物品已含在余料里。
+        // Use the net delivery. Prepared items are primary, and drops are a subset of surplus.
         var consumed = view.consumed();
-        costSummary = text("cost_summary", consumed.isEmpty() ? text("none") : items(consumed));
+        var surplus = view.surplus();
+        var drops = view.drops();
+        costSummary = summaryLine(consumed, surplus, !drops.isEmpty());
         addRows("inputs", consumed);
         addRows("outputs", view.primary());
-        addRows("surplus", view.surplus());
-        addRows("drops", view.drops());
-        if (!view.drops().isEmpty()) rows.add(text("drop_warning"));
+        addRows("surplus", surplus);
+        if (!drops.isEmpty()) {
+            addRows("drops", drops);
+            rows.add(text("drop_warning"));
+        }
         shortfalls = view.missing().stream().map(CraftingPlanOverlay::shortfall).toList();
         rows.addAll(shortfalls);
         // 中文：仅视图/尺寸变化时换行，不逐帧处理屏外行，让大有序计划滚动保持低成本。
         // Wrap only when the view/size changes, not for every offscreen row on
         // every frame. Large ordered plans stay cheap to scroll.
         rows.forEach(row -> wrappedRows.addAll(font.split(row, width - 36)));
+        firstCostLine = 0;
+    }
+
+    private String summaryLine(List<ItemStack> consumed, List<ItemStack> surplus, boolean drops) {
+        String used = text("cost_summary", consumed.isEmpty() ? text("none") : items(consumed)).getString();
+        int room = width - 52;
+        if (surplus.isEmpty()) return fitSummary(used, room);
+        String left = text("surplus_summary", items(surplus)).getString();
+        String gap = "   ";
+        String warning = drops ? gap + text("overflow").getString() : "";
+        // 先给两份清单各留一半，再把短的一侧用不完的宽度让给另一侧。
+        // Share space evenly, returning any room a shorter list doesn't need to the other side.
+        room -= font.width(gap) + font.width(warning);
+        int usedWidth = Math.min(font.width(used), Math.max(room / 2, room - font.width(left)));
+        return fitSummary(used, usedWidth) + gap + fitSummary(left, room - usedWidth) + warning;
+    }
+
+    private String fitSummary(String value, int room) {
+        if (font.width(value) <= room) return value;
+        int available = room - font.width("…");
+        return available < 0 ? "" : font.plainSubstrByWidth(value, available).stripTrailing() + "…";
+    }
+
+    private boolean overSummary(double x, double y) {
+        return displayedView != null && x >= 14 && x < width - 34 && y >= height - 49 && y < height - 36;
+    }
+
+    private int costLineLimit() {
+        return Math.max(1, (height - 76) / 10);
+    }
+
+    private void renderCostsTooltip(GuiGraphics g, int mx, int my) {
+        int end = Math.min(firstCostLine + costLineLimit(), wrappedRows.size());
+        var lines = wrappedRows.subList(firstCostLine, end);
+        if (lines.size() < wrappedRows.size()) {
+            lines = new ArrayList<>(lines);
+            lines.add(text("scroll_costs", firstCostLine + 1, end, wrappedRows.size()).getVisualOrderText());
+        }
+        g.renderTooltip(font, lines, (w, h, x, y, tw, th) ->
+                new org.joml.Vector2i(Math.max(6, Math.min(x + 12, width - tw - 6)), height - 56 - th), mx, my);
     }
 
     private static Component shortfall(CraftPlan.Missing missing) {
@@ -691,6 +741,9 @@ public final class CraftingPlanOverlay extends Screen {
     }
 
     @Override public void render(GuiGraphics g, int mx, int my, float partialTick) {
+        // 切换语言不会重开背包。已截短和换行的清单要用新语言重新量宽。
+        // A language reload can leave the menu open. Measure the clipped summary and wrapped rows again.
+        if (costLanguage != Language.getInstance()) rebuildRows();
         boolean choosing = pane == Pane.CHOICES;
         int pointer = mx;
         if (choosing && (choicePage.over(mx, my) || press != Press.NONE)) mx = -1;
@@ -713,9 +766,8 @@ public final class CraftingPlanOverlay extends Screen {
             g.disableScissor();
         }
         if (displayedView != null) {
-            g.drawString(font, font.substrByWidth(costSummary, width - 52).getString(), 16, height - 47, 0xFF404040, false);
-            if (mx >= 14 && mx < width - 34 && my >= height - 49 && my < height - 36)
-                g.renderComponentTooltip(font, rows, mx, my);
+            g.drawString(font, costSummary, 16, height - 47, 0xFF404040, false);
+            if (overSummary(mx, my)) renderCostsTooltip(g, mx, my);
         }
         if (routeChanged) {
             g.drawString(font, "!", width - 26, height - 47, 0xFFFFAA00, false);
@@ -850,6 +902,10 @@ public final class CraftingPlanOverlay extends Screen {
     }
 
     @Override public boolean mouseScrolled(double x, double y, double dx, double dy) {
+        if (press == Press.NONE && overSummary(x, y) && (pane != Pane.CHOICES || !choicePage.over(x, y))) {
+            firstCostLine = Math.clamp(firstCostLine - (int) Math.signum(dy), 0, Math.max(0, wrappedRows.size() - costLineLimit()));
+            return true;
+        }
         if (pane == Pane.COSTS) {
             scroll = Math.max(0, Math.min(Math.max(0, wrappedRows.size() * 12 - (height - 82)), scroll - (int) (dy * 24))); return true;
         }

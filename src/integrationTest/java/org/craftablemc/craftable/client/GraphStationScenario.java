@@ -35,7 +35,7 @@ import org.craftablemc.craftable.workstation.WorkstationCapability;
 final class GraphStationScenario {
     static void verify() throws Exception {
         var catalog = (PlanningInput.Catalog) RecipeChoiceChecks.read(ClientBrowsePlanner.class, null, "CATALOG");
-        var input = catalog.bind(true, false, Set.of(), DirectPreparationPolicy.DEFAULT, FURNACE.bit() | BLAST_FURNACE.bit(), 64);
+        var input = catalog.bind(true, false, Set.of(), DirectPreparationPolicy.DEFAULT, WorkstationCapability.PROCESSING_MASK, 64);
         var shortChain = scene(input, "planks", CraftRequest.one(id("oak_planks")), new ItemStack(Items.OAK_LOG));
         require(shortChain.size() == 2 && shortChain.stream().noneMatch(Cell::hasStation)
                         && shortChain.stream().anyMatch(c -> c.station == CRAFTING_2X2)
@@ -58,10 +58,13 @@ final class GraphStationScenario {
         var nuggets = scene(input, "stock-and-smelt", CraftRequest.one(id("iron_nugget")).withBatches(2),
                 new ItemStack(Items.IRON_INGOT), new ItemStack(Items.IRON_ORE), new ItemStack(Items.COAL));
         var iron = nuggets.stream().filter(c -> count(c.needs, Items.IRON_INGOT) > 0).toList();
+        var product = nuggets.stream().filter(Cell::root).findFirst().orElseThrow();
         require(iron.size() == 2 && iron.stream().allMatch(c -> count(c.needs, Items.IRON_INGOT) == 1)
+                        && iron.stream().allMatch(c -> product.usedFrom(c) == 1 && product.labelCount(c) == 0)
                         && iron.stream().filter(c -> c.operations.isEmpty() && !c.hasStation() && c.made.isEmpty()).count() == 1
                         && iron.stream().filter(Cell::hasStation).count() == 1
                         && iron.getFirst().paths.equals(iron.getLast().paths), "Stock and smelted ingots lost their distinct sources");
+        GraphFlowScenario.verify(input);
         System.out.println("GRAPH_STATIONS PASS planks/pickaxe/leggings/stock-and-smelt/sponge partial/references/mixed-sketch station clicks and operation ownership");
     }
 
@@ -133,8 +136,10 @@ final class GraphStationScenario {
                         && cells.stream().mapToInt(c -> count(c.needs, Items.IRON_ORE)).sum() == 7,
                 "Leggings routes mixed stations, costs or outputs for " + smelt + " smelts");
         var iron = cells.stream().filter(c -> count(c.made, Items.IRON_INGOT) > 0).toList();
-        require(iron.size() == coal && iron.stream().allMatch(c -> c.operations.size() == count(c.made, Items.IRON_INGOT)
-                        && count(c.inputs, Items.COAL) == 1), "Reused heat split an ingot batch for " + smelt + " smelts");
+        require(iron.size() == coal && cells.stream().noneMatch(Cell::fuelPlaceholder)
+                        && iron.stream().allMatch(c -> c.operations.size() == count(c.made, Items.IRON_INGOT)
+                                && count(c.inputs, Items.COAL) == 1 && cells.stream().mapToInt(c::fuelFrom).sum() == 1),
+                "Reused heat split an ingot batch or charged fuel twice for " + smelt + " smelts");
         var paths = new TreeMap<String, ResourceLocation>();
         for (var cell : iron)
             for (var path : cell.paths) require(paths.put(path, recipes.get(cell.station)) == null, "Duplicate iron path " + path);
@@ -144,21 +149,27 @@ final class GraphStationScenario {
     private static void verifyDrying(PlanningInput input, ResourceLocation recipe, Item bucket) throws Exception {
         var cells = scene(input, recipe.getPath(), CraftRequest.one(recipe), new ItemStack(Items.WET_SPONGE), new ItemStack(Items.LAVA_BUCKET));
         var sponge = cells.stream().filter(c -> c.id.equals("0")).findFirst().orElseThrow();
+        var lava = cells.stream().filter(c -> c.icon().is(Items.LAVA_BUCKET)).findFirst().orElseThrow();
         require(sponge.station == FURNACE && sponge.secondary.size() == 1 && cells.stream().filter(Cell::hasStation).count() == 1
+                        && sponge.usedFrom(lava) == 1 && sponge.fuelFrom(lava) == 1 && cells.stream().noneMatch(Cell::fuelPlaceholder)
                         && cells.stream().anyMatch(c -> c.id.equals(sponge.secondary.getFirst()) && c.primary.equals(sponge.id)
-                                && c.operations.isEmpty() && count(c.made, bucket) == 1)
+                                && c.byproduct == (bucket == Items.WATER_BUCKET) && c.operations.isEmpty() && count(c.made, bucket) == 1)
                         && cells.stream().mapToInt(c -> count(c.needs, Items.LAVA_BUCKET)).sum() == 1,
                 "Drying duplicated the dual-purpose fuel or detached its bucket: " + recipe);
     }
 
     private static List<Cell> scene(PlanningInput input, String name, CraftRequest request, ItemStack... stock) throws Exception {
+        var expected = request.partial() ? CraftingResultCode.PARTIAL_CREATED : CraftingResultCode.CREATED;
+        return scene(name, plan(input, request, expected, stock));
+    }
+
+    static PlanView plan(PlanningInput input, CraftRequest request, CraftingResultCode expected, ItemStack... stock) {
         var sources = new ArrayList<ResourceLedger.Source>();
         for (int i = 0; i < stock.length; i++) sources.add(new ResourceLedger.Source("graph-stations", i, stock[i]));
         var result = new CraftSearch(input, request, sources, new SearchBudget(1_000_000_000L),
                 SearchBudget.DEFAULT_MAX_STEPS, ignored -> null).run();
-        var expected = request.partial() ? CraftingResultCode.PARTIAL_CREATED : CraftingResultCode.CREATED;
-        require(result.code() == expected, name + " fixture failed: " + result);
-        return scene(name, PlanView.from(input, request, result, List.of(), List.of(stock)));
+        require(result.code() == expected, request.recipe() + " expected " + expected + " but got " + result);
+        return PlanView.from(input, request, result, List.of(), List.of(stock));
     }
 
     private static List<Cell> scene(String name, PlanView view) throws Exception {
@@ -201,9 +212,9 @@ final class GraphStationScenario {
         return cells.stream().filter(c -> c.station == station).mapToInt(c -> count(c.made, item)).sum();
     }
 
-    private static int count(List<ItemStack> stacks, Item item) {
+    static int count(List<ItemStack> stacks, Item item) {
         return stacks.stream().filter(s -> s.is(item)).mapToInt(ItemStack::getCount).sum();
     }
 
-    private static ResourceLocation id(String name) { return ResourceLocation.withDefaultNamespace(name); }
+    static ResourceLocation id(String name) { return ResourceLocation.withDefaultNamespace(name); }
 }

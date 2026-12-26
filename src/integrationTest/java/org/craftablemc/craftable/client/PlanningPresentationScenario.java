@@ -35,6 +35,13 @@ final class PlanningPresentationScenario {
             require(net.minecraft.network.chat.Component.translatable("screen.craftable.plan.graph").getString().equals("Item chain"),
                     "English translation not loaded");
             GraphPresentationScenario.verifyPlayerWording();
+            // 同一份审阅跨语言重载，不能只换按钮文字而留下旧清单。
+            // The current review survives a language reload. Its cached lists must change with the buttons.
+            var summary = GraphSummaryScenario.line(overlay());
+            require(summary.contains(CraftingPlanOverlay.text("cost_summary", "").getString())
+                            && summary.contains(CraftingPlanOverlay.text("surplus_summary", "").getString())
+                            && summary.contains(Items.OAK_PLANKS.getDescription().getString()),
+                    "Summary still uses the previous language: " + summary);
             RecipeCardScenario.verify();
             shot("english");
             RecipeChoiceChecks.point(1, 1);

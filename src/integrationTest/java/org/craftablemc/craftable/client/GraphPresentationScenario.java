@@ -169,6 +169,8 @@ final class GraphPresentationScenario {
         var reused = cell(graph, first.secondary.getFirst());
         var left = cell(graph, second.secondary.getFirst());
         require(second.children.contains(reused.id) && !first.children.contains(reused.id)
+                        && second.usedFrom(reused) == 1 && second.labelCount(reused) == 0
+                        && second.incoming.get(reused.id).stream().allMatch(u -> u.origin() == 0 && u.consumer() == 1)
                         && count(reused.made, Items.BUCKET) == 1 && count(reused.needs, Items.BUCKET) == 1
                         && count(left.made, Items.BUCKET) == 1 && left.needs.isEmpty(),
                 "Reused container did not come from the previous batch or was also counted as spare");
@@ -435,6 +437,9 @@ final class GraphPresentationScenario {
                 var dust = onlyNeed(graph, Items.REDSTONE);
                 var stone = onlyNeed(graph, Items.STONE);
                 var product = cell(graph, "0");
+                require(dust.icon().getCount() == 9 && torch.usedFrom(dust) == 2 && product.usedFrom(dust) == 1
+                                && tooltip(graph, dust).contains(text("branch_use", torch.icon().getHoverName(), 2)),
+                        "Dust tooltip or branches lost the split between the two torches and repeater");
                 // 沿着火把向前找材料、向后找成品。不能走到成品后再回头点亮无关的石头。
                 // Follow the torch upstream and downstream independently. Never walk back through the result to light sibling inputs.
                 var lit = graph.highlight(torch.id);
@@ -453,7 +458,10 @@ final class GraphPresentationScenario {
                 selected.clear();
                 require(graph.foldAt(graph.x(torch) + 8, graph.y(torch) + 8), "Torch did not fold on right click");
                 require(graph.items().stream().noneMatch(c -> count(c.needs, Items.STICK) > 0)
-                                && count(onlyNeed(graph, item).needs, item) == 3 && selected.isEmpty(),
+                                && count(onlyNeed(graph, item).needs, item) == 3 && selected.isEmpty()
+                                && graph.labels().stream().anyMatch(l -> l.link().source().equals(dust.id)
+                                        && l.link().target().equals(product.stepId()) && l.count() == 1)
+                                && tooltip(graph, dust).contains(text("branch_use", torch.icon().getHoverName(), 2)),
                         "Collapse hid shared dust, kept an exclusive input, or selected a recipe");
                 require(graph.keyPressed(org.lwjgl.glfw.GLFW.GLFW_KEY_SPACE, 0, 0) && selected.isEmpty(),
                         "Keyboard did not reopen the right-clicked branch");

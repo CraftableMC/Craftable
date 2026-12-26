@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.ToIntFunction;
 import org.craftablemc.craftable.client.PlanGraphProjection.Cell;
 import org.craftablemc.craftable.client.PlanGraphRouting.Edge;
 import org.craftablemc.craftable.client.PlanGraphRouting.Link;
@@ -20,7 +21,8 @@ import org.craftablemc.craftable.client.PlanGraphRouting.Node;
  */
 final class PlanGraphLayout {
     private static final int ROW = 36;
-    record Result(List<Cell> cells, List<Link> connections, List<Node> nodes) {}
+    record Label(Link link, int count, int x, int y) {}
+    record Result(List<Cell> cells, List<Link> connections, List<Node> nodes, List<Label> labels) {}
 
     private final Map<String, Cell> all;
     private final Set<String> collapsed;
@@ -32,9 +34,14 @@ final class PlanGraphLayout {
     private final Map<Cell, List<Cell>> outputs = new HashMap<>();
     private final Map<Cell, List<Cell>> destinations = new HashMap<>();
     private final List<List<Cell>> columns = new ArrayList<>();
+    private final Map<Edge, Integer> amounts = new HashMap<>();
+    private final Map<Integer, Integer> widths = new HashMap<>();
+    private final Map<Cell, Integer> gaps = new HashMap<>();
 
-    static Result arrange(Map<String, Cell> grouped, Set<String> collapsed) {
-        return new PlanGraphLayout(grouped, collapsed).arrange();
+    static Result arrange(Map<String, Cell> grouped, Set<String> collapsed, ToIntFunction<String> measure) {
+        var layout = new PlanGraphLayout(grouped, collapsed);
+        layout.reserveLabels(measure);
+        return layout.arrange();
     }
 
     private PlanGraphLayout(Map<String, Cell> grouped, Set<String> collapsed) {
@@ -79,6 +86,24 @@ final class PlanGraphLayout {
         return cell.primary.isEmpty() ? cell : visible.get(cell.primary);
     }
 
+    // 折叠只影响哪些线可见。用量来自完整投影，试排前只量一次字宽，连同阴影、分叉和汇合点一起留空。
+    // Folding only hides links. Measure the full projection's amounts once, reserving space for shadows, forks and joins.
+    private void reserveLabels(ToIntFunction<String> measure) {
+        for (var entry : inputs.entrySet()) {
+            var cell = entry.getKey();
+            for (var source : entry.getValue()) {
+                int count = cell.labelCount(source);
+                if (count <= 0) continue;
+                amounts.put(new Edge(source.id, inlet(cell)), count);
+                int width = widths.computeIfAbsent(count, n -> measure.applyAsInt(Integer.toString(n)) + 1);
+                int step = inlet(cell).equals(cell.id) ? 0 : stepOffset(cell);
+                int fork = destinations.get(source).size() > 1 ? PlanGraphRouting.MAX_MARGIN : 0;
+                int join = entry.getValue().size() > 1 ? PlanGraphRouting.MAX_MARGIN : 0;
+                gaps.merge(cell, Node.ITEM + step + fork + join + width + 6, Math::max);
+            }
+        }
+    }
+
     private void layer() {
         // 同一步产物共用最长依赖深度。下游引用返还物时也要把整步移到消费者左边。
         // All outputs share the longest dependency depth, including a return used by a later consumer.
@@ -101,7 +126,7 @@ final class PlanGraphLayout {
     }
 
     private Result arrange() {
-        if (visible.isEmpty()) return new Result(List.of(), List.of(), List.of());
+        if (visible.isEmpty()) return new Result(List.of(), List.of(), List.of(), List.of());
         var best = position(false);
         // 接近展示上限时只评估一次紧凑排版，仍有碰撞就直接分道。
         // Near the display cap, evaluate the compact layout once and reserve lanes on conflict.
@@ -119,14 +144,17 @@ final class PlanGraphLayout {
             }
             if (trials >= limit) break;
         }
-        if (limit != 0 && best.score().obstructed()) best = position(true);
+        if (limit != 0 && (best.score().obstructed() || best.score().missingLabels > 0)) {
+            var wider = position(true);
+            if (wider.score().compareTo(best.score()) < 0) best = wider;
+        }
         var result = best.score().obstructed() ? separateLanes() : best.result();
         // 几何快照与连接一起恢复。最后一次试排未必入选。
         // Restore coordinates and links together. The last trial need not be the best one.
         for (var node : result.nodes()) if (node.size() == Node.ITEM) {
             var cell = visible.get(node.id());
             cell.x = node.x(); cell.y = node.y();
-            cell.stationX = stepX(cell); cell.stationY = cell.y + (Node.ITEM - Node.STATION) / 2;
+            cell.stationX = cell.x - stepOffset(cell); cell.stationY = cell.y + (Node.ITEM - Node.STATION) / 2;
         }
         return result;
     }
@@ -140,6 +168,7 @@ final class PlanGraphLayout {
             for (var cell : column) {
                 cell.x = x;
                 for (var side : outputs.get(cell)) side.x = x;
+                gap = Math.max(gap, gaps.getOrDefault(cell, 0));
                 if (!collapsed.contains(cell.id) && cell.hasStation()) gap = Math.max(gap, outputs.get(cell).isEmpty() ? 72 : 76);
                 else if (inputs.get(cell).size() > 1 || !outputs.get(cell).isEmpty()) gap = Math.max(gap, 60);
             }
@@ -161,8 +190,9 @@ final class PlanGraphLayout {
                     move(cell, child.y);
             }
         }
-        var result = connect(Map.of());
-        return new Trial(result, score(PlanGraphRouting.score(result.nodes(), result.connections())));
+        var result = connect(Map.of(), wider);
+        return new Trial(result, score(PlanGraphRouting.score(result.nodes(), result.connections()),
+                amounts.size() - result.labels().size()));
     }
 
     // 仅在加宽后仍有碰撞时退回分道图。每个消费者一条竖线，分流的额外横线放在来源下方。
@@ -175,6 +205,7 @@ final class PlanGraphLayout {
         }
         var lanes = new HashMap<String, Integer>();
         int x = 0;
+        int reserve = widths.values().stream().mapToInt(Integer::intValue).max().orElse(0);
         for (var column : columns) {
             int lane = x - 36;
             for (var cell : column) {
@@ -185,21 +216,25 @@ final class PlanGraphLayout {
                     lane -= PlanGraphRouting.LANE;
                 }
             }
-            x = lane - Node.ITEM - PlanGraphRouting.LANE;
+            x = lane - Node.ITEM - PlanGraphRouting.LANE - reserve;
         }
-        return connect(lanes);
+        return connect(lanes, false);
     }
 
     private int reserveRows(Cell cell, int top) {
         cell.y = top;
-        return top + ROW + Math.max(0, destinations.getOrDefault(cell, List.of()).size() - 1) * PlanGraphRouting.LANE;
+        return top + ROW + Math.max(0, destinations.getOrDefault(cell, List.of()).size() - 1) * branchSpacing();
+    }
+
+    private int branchSpacing() {
+        return amounts.isEmpty() ? PlanGraphRouting.LANE : PlanGraphRouting.Mark.HEIGHT + 6;
     }
 
     private String inlet(Cell cell) {
         return cell.hasStation() || !outputs.get(cell).isEmpty() ? cell.stepId() : cell.id;
     }
 
-    private Result connect(Map<String, Integer> lanes) {
+    private Result connect(Map<String, Integer> lanes, boolean wider) {
         var nodes = new ArrayList<Node>();
         var edges = new ArrayList<Edge>();
         for (var cell : visible.values()) {
@@ -210,19 +245,33 @@ final class PlanGraphLayout {
             // Join inputs before processing, then split results from one port, even for a step without an icon.
             if (!inlet.equals(cell.id)) {
                 int size = cell.hasStation() ? Node.STATION : Node.JUNCTION;
-                nodes.add(new Node(inlet, stepX(cell), cell.y + Node.ITEM / 2 - size / 2, size));
+                nodes.add(new Node(inlet, cell.x - stepOffset(cell), cell.y + Node.ITEM / 2 - size / 2, size));
                 edges.add(new Edge(inlet, cell.id));
                 for (var side : outputs.get(cell)) edges.add(new Edge(inlet, side.id));
             }
             for (var child : inputs.get(cell)) edges.add(new Edge(child.id, inlet));
         }
-        var links = lanes.isEmpty() ? PlanGraphRouting.route(nodes, edges) : PlanGraphRouting.reserved(nodes, edges, lanes);
-        return new Result(List.copyOf(visible.values()), links, List.copyOf(nodes));
+        List<Link> links;
+        if (!lanes.isEmpty()) links = PlanGraphRouting.reserved(nodes, edges, lanes, branchSpacing());
+        else if (wider && !amounts.isEmpty()) links = PlanGraphRouting.route(nodes, edges, amounts.keySet());
+        else links = PlanGraphRouting.route(nodes, edges);
+        var labels = new ArrayList<Label>();
+        var placed = new ArrayList<PlanGraphRouting.Mark>();
+        for (int i = 0; i < edges.size(); i++) {
+            var count = amounts.get(edges.get(i));
+            if (count == null) continue;
+            var link = links.get(i);
+            var mark = PlanGraphRouting.placeLabel(nodes, links, link, placed, widths.get(count));
+            if (mark == null) continue;
+            placed.add(mark);
+            labels.add(new Label(link, count, mark.x(), mark.y()));
+        }
+        return new Result(List.copyOf(visible.values()), links, List.copyOf(nodes), List.copyOf(labels));
     }
 
-    private static int stepX(Cell cell) {
-        if (!cell.hasStation()) return cell.x - 12;
-        return cell.x - (cell.secondary.isEmpty() ? 26 : 29);
+    private static int stepOffset(Cell cell) {
+        if (!cell.hasStation()) return 12;
+        return cell.secondary.isEmpty() ? 26 : 29;
     }
 
     private void place(Cell cell, Set<Cell> seen, int[] next) {
@@ -269,22 +318,23 @@ final class PlanGraphLayout {
         return true;
     }
 
-    private SceneScore score(PlanGraphRouting.Score route) {
+    private SceneScore score(PlanGraphRouting.Score route, int missingLabels) {
         long chain = 0;
         for (var entry : inputs.entrySet()) if (entry.getValue().size() == 1) {
             var child = entry.getValue().getFirst();
             if (destinations.get(child).size() == 1) chain += Math.abs(child.y - entry.getKey().y) * 2L;
         }
-        return new SceneScore(route.hits(), route.overlaps(), route.contacts(),
+        return new SceneScore(route.hits(), route.overlaps(), route.contacts(), missingLabels,
                 route.outside() * 160L + route.length() + route.bends() * 12L + route.crossings() * 8L + chain);
     }
 
-    private record SceneScore(int hits, int overlaps, int contacts, long cost) implements Comparable<SceneScore> {
+    private record SceneScore(int hits, int overlaps, int contacts, int missingLabels, long cost) implements Comparable<SceneScore> {
         boolean obstructed() { return hits != 0 || overlaps != 0 || contacts != 0; }
         @Override public int compareTo(SceneScore other) {
             int value = Integer.compare(hits, other.hits);
             if (value == 0) value = Integer.compare(overlaps, other.overlaps);
             if (value == 0) value = Integer.compare(contacts, other.contacts);
+            if (value == 0) value = Integer.compare(missingLabels, other.missingLabels);
             return value == 0 ? Long.compare(cost, other.cost) : value;
         }
     }

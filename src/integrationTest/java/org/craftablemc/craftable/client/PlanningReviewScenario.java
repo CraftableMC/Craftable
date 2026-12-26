@@ -56,6 +56,7 @@ final class PlanningReviewScenario {
             if (!DiagnosticLifecycleScenario.verify()) return false;
             GraphPresentationScenario.verify();
             GraphStationScenario.verify();
+            GraphSummaryScenario.verify(mc);
             var draft = draft();
             require(draft.view().code() == CraftingResultCode.CREATED, "Full preview not craftable: " + draft.view().code());
             require(draft.view().operations().size() == 3, "Preview lost recursive steps");
@@ -226,7 +227,7 @@ final class PlanningReviewScenario {
                 return false;
             }
             if (draft().view().code() != CraftingResultCode.PARTIAL_CREATED) return false;
-            require(draft().view().code() == CraftingResultCode.PARTIAL_CREATED, "Missing diamond not shown as partial");
+            GraphSummaryScenario.verifyPartial(overlay());
             shot("partial-graph");
             require(((Button) field(overlay(), "create")).active, "Displayed partial action disabled");
             return true;

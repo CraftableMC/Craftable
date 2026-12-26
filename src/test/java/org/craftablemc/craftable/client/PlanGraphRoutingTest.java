@@ -69,6 +69,77 @@ class PlanGraphRoutingTest {
         assertTrue(fork + 2 < links.getLast().segments().getFirst().x2());
     }
 
+    @Test void batchConsumptionFitsBetweenTheProductAndStation() {
+        var table = new PlanGraphRouting.Node("table", 46, 5, PlanGraphRouting.Node.STATION);
+        var nodes = List.of(node("diamonds", 0, 0), table);
+        var links = PlanGraphRouting.route(nodes, List.of(edge("diamonds", "table")));
+        var mark = PlanGraphRouting.placeLabel(nodes, links, links.getFirst(), List.of(), 7);
+        assertNotNull(mark);
+        assertTrue(mark.x() > 26 && mark.x() + mark.width() < table.x());
+        assertTrue(mark.y() + PlanGraphRouting.Mark.HEIGHT < table.centerY() - 1);
+        assertNull(PlanGraphRouting.placeLabel(nodes, links, links.getFirst(), List.of(), 20),
+                "A wide number cannot run into the item frame or station");
+    }
+
+    @Test void sharedPlanksHaveIndependentQuantitiesAfterTheForkAndBeforeTheJoins() {
+        // 木板给两个工作台各分一份，数字必须落在两条独占支线上，不能落在木板的共同出口或工作台的共同入口。
+        // One plank batch supplies two tables. Each amount belongs between the common outlet and the consumer's join.
+        var nodes = List.of(node("top", 0, 0), node("planks", 0, 36), node("bottom", 0, 72),
+                new PlanGraphRouting.Node("first", 63, 23, PlanGraphRouting.Node.STATION),
+                new PlanGraphRouting.Node("second", 63, 59, PlanGraphRouting.Node.STATION));
+        var links = PlanGraphRouting.route(nodes, List.of(edge("top", "first"), edge("planks", "first"),
+                edge("planks", "second"), edge("bottom", "second")));
+        var marks = new ArrayList<PlanGraphRouting.Mark>();
+        for (int index : new int[]{1, 2}) {
+            var branch = links.get(index);
+            var mark = PlanGraphRouting.placeLabel(nodes, links, branch, marks, 7);
+            assertNotNull(mark);
+            int fork = branch.segments().getFirst().x2();
+            int join = links.get(index == 1 ? 0 : 3).segments().getFirst().x2();
+            assertTrue(mark.x() >= fork + 3 && mark.x() + mark.width() <= join - 2);
+            assertTrue(mark.y() + PlanGraphRouting.Mark.HEIGHT < branch.segments().getLast().y2() - 1);
+            marks.add(mark);
+        }
+        assertTrue(marks.getFirst().y() + PlanGraphRouting.Mark.HEIGHT < marks.getLast().y());
+    }
+
+    @Test void labelRejectsSharedTrunksAndKeepsCrossingGapsClear() {
+        var nodes = List.of(node("a", 0, 0), node("b", 100, 0));
+        var wire = link("a", "b", segment(13, 13, 113, 13));
+        var trunk = link("a", "c", segment(13, 13, 80, 13));
+        var crossing = link("d", "e", segment(58, -30, 58, 40));
+        var links = List.of(wire, trunk, crossing);
+        assertNull(PlanGraphRouting.placeLabel(nodes, links, trunk, List.of(), 7));
+        var mark = PlanGraphRouting.placeLabel(nodes, links, wire, List.of(), 7);
+        assertNotNull(mark);
+        assertTrue(mark.x() >= 83 && mark.x() + mark.width() < 100);
+        var clear = PlanGraphRouting.placeLabel(nodes, List.of(wire, crossing), wire, List.of(), 13);
+        assertNotNull(clear);
+        assertTrue(clear.x() >= 61 || clear.x() + clear.width() <= 56);
+        var below = PlanGraphRouting.placeLabel(nodes, links, wire, List.of(mark), 7);
+        assertNotNull(below);
+        assertTrue(below.y() > 14, "A previous number already occupies the upper span");
+    }
+
+    @Test void widerRetryLeavesLabelSpaceEvenWhenBothInputsFeedBothTables() {
+        // 两端都有同排直连时，一次竖向折返的两段横线都会被共用，分配数量便无处可放。
+        // With straight links at both ends, a single vertical bend leaves no private span to identify the allocation.
+        var nodes = List.of(node("planks", 0, 0), node("sticks", 0, 36),
+                new PlanGraphRouting.Node("first", 83, 5, PlanGraphRouting.Node.STATION),
+                new PlanGraphRouting.Node("second", 83, 41, PlanGraphRouting.Node.STATION));
+        var edges = List.of(edge("planks", "second"), edge("sticks", "second"),
+                edge("planks", "first"), edge("sticks", "first"));
+        var links = PlanGraphRouting.route(nodes, edges, java.util.Set.copyOf(edges));
+        var score = PlanGraphRouting.score(nodes, links);
+        assertEquals(0, score.hits()); assertEquals(0, score.contacts()); assertEquals(0, score.overlaps());
+        var labels = new ArrayList<PlanGraphRouting.Mark>();
+        for (var link : links) {
+            var mark = PlanGraphRouting.placeLabel(nodes, links, link, labels, 7);
+            assertNotNull(mark, link.toString());
+            labels.add(mark);
+        }
+    }
+
     @Test void crossingAnUnrelatedStationColumnLeavesItsWholeHitBoxClear() {
         var furnace = new PlanGraphRouting.Node("furnace", 46, 5, PlanGraphRouting.Node.STATION);
         var nodes = List.of(node("a", 0, 0), furnace, node("b", 136, 0));
@@ -80,25 +151,44 @@ class PlanGraphRoutingTest {
     }
 
     @Test void reservedLanesSeparateDenseFanInAndFanOut() {
+        verifyReservedLanes(0);
+        verifyReservedLanes(13);
+    }
+
+    private static void verifyReservedLanes(int labelWidth) {
         // 每件原料同时分给三个加工步骤。退路也必须保持每步汇流、共享出口和独立交叉断口。
         // Every material feeds three steps. The fallback must preserve merges, forks and gaps at unrelated crossings.
         var nodes = new ArrayList<PlanGraphRouting.Node>();
         var edges = new ArrayList<PlanGraphRouting.Edge>();
         var lanes = new java.util.HashMap<String, Integer>();
+        int spacing = labelWidth == 0 ? PlanGraphRouting.LANE : PlanGraphRouting.Mark.HEIGHT + 6;
+        int row = 36 + 2 * spacing;
         for (int i = 0; i < 3; i++) {
-            nodes.add(node("s" + i, 0, i * 48));
-            nodes.add(new PlanGraphRouting.Node("step" + i, 62, 149 + i * 36, PlanGraphRouting.Node.STATION));
-            nodes.add(node("t" + i, 88, 144 + i * 36));
-            lanes.put("step" + i, 52 - i * 6);
+            nodes.add(node("s" + i, 0, i * row));
+            int y = 3 * row + i * 36;
+            nodes.add(new PlanGraphRouting.Node("step" + i, 62 + labelWidth, y + 5, PlanGraphRouting.Node.STATION));
+            nodes.add(node("t" + i, 88 + labelWidth, y));
+            lanes.put("step" + i, 52 + labelWidth - i * 6);
             edges.add(edge("step" + i, "t" + i));
             for (int j = 0; j < 3; j++) edges.add(edge("s" + j, "step" + i));
         }
-        var links = PlanGraphRouting.reserved(nodes, edges, lanes);
+        var links = PlanGraphRouting.reserved(nodes, edges, lanes, spacing);
         var score = PlanGraphRouting.score(nodes, links);
         assertEquals(0, score.hits()); assertEquals(0, score.contacts()); assertEquals(0, score.overlaps());
         assertTrue(score.crossings() > 0 && links.stream().anyMatch(l -> l.strokes().size() > l.segments().size()));
         assertEquals(edges, links.stream().map(link -> edge(link.source(), link.target())).toList());
         assertOrthogonal(links);
+        if (labelWidth == 0) return;
+        var labels = new ArrayList<PlanGraphRouting.Mark>();
+        for (var link : links) if (lanes.containsKey(link.target())) {
+            var mark = PlanGraphRouting.placeLabel(nodes, links, link, labels, labelWidth);
+            assertNotNull(mark, link.toString());
+            for (var other : labels)
+                assertTrue(Math.abs(mark.y() - other.y()) >= PlanGraphRouting.Mark.HEIGHT
+                        || Math.abs(mark.x() - other.x()) >= labelWidth);
+            labels.add(mark);
+        }
+        assertEquals(9, labels.size());
     }
 
     @Test void capturedRepeaterInputsHaveOneVisibleConsumerEntry() {
@@ -248,6 +338,12 @@ class PlanGraphRoutingTest {
         assertTimeout(Duration.ofSeconds(3), () -> {
             var links = PlanGraphRouting.route(nodes, edges);
             assertEquals(224, links.size()); assertOrthogonal(links); assertEndpoints(nodes, links);
+            var labels = new ArrayList<PlanGraphRouting.Mark>();
+            for (var link : links) {
+                var mark = PlanGraphRouting.placeLabel(nodes, links, link, labels, 13);
+                assertNotNull(mark);
+                labels.add(mark);
+            }
             var score = PlanGraphRouting.score(nodes, links);
             assertEquals(0, score.hits()); assertEquals(0, score.overlaps()); assertEquals(0, score.contacts());
             assertEquals(0, score.crossings()); assertEquals(0, score.outside()); assertEquals(0, score.bends());

@@ -19,7 +19,7 @@ final class RecipeCardDiagram {
     static final int HEIGHT = 56;
     private static final int SLOT = 18, OUTPUT = 26, ARROW = 24, PLUS = 10;
     private static final ResourceLocation TABLE = ResourceLocation.withDefaultNamespace("textures/gui/container/crafting_table.png");
-    private static final ResourceLocation FLAME = ResourceLocation.withDefaultNamespace("container/furnace/lit_progress");
+    static final ResourceLocation FLAME = ResourceLocation.withDefaultNamespace("container/furnace/lit_progress");
 
     /** 普通物品沿用原版提示。特定槽位的额外说明由页面接在物品提示之后。
      * Keep native item tooltips. The page appends any notes specific to the hovered slot. */

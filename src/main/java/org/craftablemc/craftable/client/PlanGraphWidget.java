@@ -16,10 +16,13 @@ import net.minecraft.client.gui.narration.NarratedElementType;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import org.craftablemc.craftable.api.CraftingResultCode;
+import org.craftablemc.craftable.client.PlanGraphLayout.Label;
 import org.craftablemc.craftable.client.PlanGraphProjection.Cell;
 import org.craftablemc.craftable.client.PlanGraphRouting.Link;
 import org.craftablemc.craftable.client.PlanGraphRouting.Node;
+import org.craftablemc.craftable.client.recipebook.ClientBrowsePlanner;
 import org.craftablemc.craftable.planner.CraftPlan;
 import org.craftablemc.craftable.planner.PlanView;
 import org.craftablemc.craftable.workstation.WorkstationCapability;
@@ -35,6 +38,7 @@ final class PlanGraphWidget extends AbstractWidget {
     private List<Cell> cells = List.of();
     private Map<String, Cell> byId = Map.of();
     private List<Link> connections = List.of();
+    private List<Label> labels = List.of();
     private List<Node> nodes = List.of();
     private Set<String> layoutFolds = Set.of();
     private int focusedCell;
@@ -55,6 +59,7 @@ final class PlanGraphWidget extends AbstractWidget {
     List<Cell> items() { return cells; }
     List<Node> routingNodes() { return nodes; }
     List<Link> connections() { return connections; }
+    List<Label> labels() { return labels; }
     int x(Cell c) { return getX() + c.x + panX; }
     int y(Cell c) { return getY() + c.y + panY; }
 
@@ -109,9 +114,10 @@ final class PlanGraphWidget extends AbstractWidget {
     }
 
     private void layout(String focus) {
-        var result = PlanGraphLayout.arrange(byId, collapsed);
+        var result = PlanGraphLayout.arrange(byId, collapsed, Minecraft.getInstance().font::width);
         cells = result.cells();
         connections = result.connections();
+        labels = result.labels();
         nodes = result.nodes();
         measure();
         layoutFolds = Set.copyOf(collapsed);
@@ -135,6 +141,11 @@ final class PlanGraphWidget extends AbstractWidget {
         for (var node : nodes) {
             left = Math.min(left, node.x()); right = Math.max(right, node.x() + node.size());
             top = Math.min(top, node.y()); bottom = Math.max(bottom, node.y() + node.size());
+        }
+        for (var label : labels) {
+            left = Math.min(left, label.x());
+            right = Math.max(right, label.x() + Minecraft.getInstance().font.width(Integer.toString(label.count())) + 1);
+            top = Math.min(top, label.y()); bottom = Math.max(bottom, label.y() + 10);
         }
         for (var link : connections) for (var s : link.segments()) {
             left = Math.min(left, Math.min(s.x1(), s.x2()));
@@ -217,6 +228,10 @@ final class PlanGraphWidget extends AbstractWidget {
         drawConnections(g, true, false);
         if (!lit.isEmpty()) drawConnections(g, false, true);
         drawConnections(g, false, false);
+        for (var label : labels) {
+            g.drawString(font, Integer.toString(label.count()), getX() + panX + label.x(), getY() + panY + label.y(),
+                    lit(label.link()) ? 0xffffffff : 0xffaaaaaa, true);
+        }
         for (var node : nodes) {
             int x = getX() + node.x() + panX, y = getY() + node.y() + panY;
             if (node.size() == Node.JUNCTION || x + node.size() < getX() || x >= getRight()
@@ -235,8 +250,11 @@ final class PlanGraphWidget extends AbstractWidget {
                     : net.minecraft.advancements.AdvancementType.TASK), x, y, 26, 26);
             if (focus == c) g.renderOutline(x - 1, y - 1, 28, 28, 0xFFFFFFFF);
             var icon = c.icon();
-            g.renderItem(icon, x + 5, y + 5);
-            g.renderItemDecorations(font, icon, x + 5, y + 5);
+            if (c.fuelPlaceholder() && icon.isEmpty()) g.blitSprite(RecipeCardDiagram.FLAME, x + 6, y + 6, 14, 14);
+            else {
+                g.renderItem(icon, x + 5, y + 5);
+                g.renderItemDecorations(font, icon, x + 5, y + 5);
+            }
             g.pose().pushPose();
             g.pose().translate(0, 0, 250);
             if (dim && !root && edited != c) g.fill(x, y, x + 26, y + 26, 0x77787878);
@@ -331,9 +349,10 @@ final class PlanGraphWidget extends AbstractWidget {
     }
 
     @Override protected void updateWidgetNarration(NarrationElementOutput narration) {
-        narration.add(NarratedElementType.TITLE, cells.isEmpty() ? getMessage() : cells.get(focusedCell).icon().getHoverName());
+        if (cells.isEmpty()) narration.add(NarratedElementType.TITLE, getMessage());
         if (!cells.isEmpty()) {
             var cell = cells.get(focusedCell);
+            narration.add(NarratedElementType.TITLE, cell.fuelPlaceholder() ? text("needs_fuel") : cell.icon().getHoverName());
             var hint = Component.empty();
             for (var line : tooltip(cell)) hint.append(line).append(" ");
             if (cell.hasStation()) for (var line : stepTooltip(cell)) hint.append(line).append(" ");
@@ -343,6 +362,7 @@ final class PlanGraphWidget extends AbstractWidget {
     }
 
     List<Component> tooltip(Cell cell) {
+        if (cell.fuelPlaceholder()) return fuelTooltip(cell);
         var lines = new ArrayList<Component>();
         if (!cell.primary.isEmpty()) lines.add(text(cell.byproduct ? "byproduct" : "remainder"));
         if (cell.alternatives && cell.needs.size() > 1) lines.add(text("or"));
@@ -362,12 +382,43 @@ final class PlanGraphWidget extends AbstractWidget {
         }
         if (cell.explanation && !cell.recipes.isEmpty()) lines.add(text("suggested_step"));
         if (cell.station == WorkstationCapability.CRAFTING_2X2) lines.add(text("candidate_inventory_grid"));
-        if (cell.paths.size() > 1) lines.add(text("shared", cell.paths.size()));
+        if (cell.parents.size() > 1) {
+            // 折叠的去向仍消耗同一批物品。/ Hidden destinations still draw from the same batch.
+            for (var id : cell.parents) {
+                var target = byId.get(id);
+                int used = target.usedFrom(cell);
+                if (used > 0 && !target.icon().isEmpty())
+                    lines.add(text(target.operations.isEmpty() ? "branch_need" : "branch_use", target.icon().getHoverName(), used));
+                if (lines.size() >= 16) { lines.add(Component.literal("…")); break; }
+            }
+        } else if (cell.paths.size() > 1) lines.add(text("shared", cell.paths.size()));
         else if (cell.sharedBatch) lines.add(text("shared_batch"));
+        for (var id : cell.parents) {
+            var target = byId.get(id);
+            if (target.fuelFrom(cell) == 0) continue;
+            boolean container = target.incoming.get(cell.id).stream()
+                    .anyMatch(u -> u.role() == PlanGraphProjection.Role.FUEL_CONTAINER);
+            lines.add(text(container ? "fuel_bucket" : "as_fuel"));
+            break;
+        }
         if (additionalMaterial(cell)) lines.add(text("additional_material"));
         if (!cell.explanation && !cell.sharedBatch && cell.made.isEmpty() && cell.recipes.isEmpty()) lines.add(text("existing"));
         if (lines.isEmpty()) lines.add(cell.icon().getHoverName());
         return lines;
+    }
+
+    // 只用同步目录中的本炉型数据举例。整单失败码没有标出哪一步缺燃料。
+    // Use the synchronized fuel table for this station only. A plan-level failure cannot identify a shortfall here.
+    private static List<Component> fuelTooltip(Cell cell) {
+        if (!cell.icon().isEmpty()) return List.of(text("brew_supply"));
+        var pattern = cell.fuelDemand.pattern();
+        var need = cell.fuelUnits > 1 ? text("heat_supply", cell.fuelUnits)
+                : text(cell.fuelUnits == 1 ? "heat_single" : "needs_fuel");
+        if (pattern.collectsWater()) return List.of(need, text("fuel_bucket"));
+        var coal = ClientBrowsePlanner.fuelSample(pattern.station(), Items.COAL, 0);
+        if (cell.fuelUnits == 0 || coal == null) return List.of(need);
+        long count = Math.ceilDiv((long) cell.fuelUnits * pattern.cooking().ticks(), coal.ticks());
+        return List.of(need, text("coal_example", count));
     }
 
     List<Component> stepTooltip(Cell cell) {

@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** 中文：仅处理有界显示几何，输入节点/边身份由调用者提供，输出不推断配方、数量或生产关系。
  * 视觉去交叉与共享线段不能改变逻辑边；评分只决定绘制路线。
@@ -13,6 +14,7 @@ import java.util.Map;
  * Visual crossing avoidance and shared strokes cannot change logical edges; scoring chooses only rendering routes. */
 final class PlanGraphRouting {
     static final int LANE = 6;
+    static final int MAX_MARGIN = 12;
     private static final int MAX_CANDIDATES = 40;
     private static final int OVERLAP = 1, CONTACT = 2, CROSSING = 4;
 
@@ -27,6 +29,10 @@ final class PlanGraphRouting {
     }
     record Edge(String source, String target) {}
     record Segment(int x1, int y1, int x2, int y2) {}
+    record Mark(int x, int y, int width) {
+        static final int HEIGHT = 10;
+    }
+    private record Span(int start, int end) {}
     record Link(String source, String target, List<Segment> segments, List<Segment> strokes) {
         Link { segments = List.copyOf(segments); strokes = List.copyOf(strokes); }
     }
@@ -47,9 +53,19 @@ final class PlanGraphRouting {
             return result;
         }
         private long cost() { return length + bends * 12L + crossings * 8L + outside * 96L; }
+        private boolean clear() { return hits == 0 && overlaps == 0 && contacts == 0; }
+        private boolean preferredTo(Score best, boolean preferMiddle) {
+            if (best == null) return true;
+            if (preferMiddle && clear() && best.clear() && (bends > 2) != (best.bends > 2)) return bends > 2;
+            return compareTo(best) < 0;
+        }
     }
 
     static List<Link> route(List<Node> nodes, List<Edge> edges) {
+        return route(nodes, edges, Set.of());
+    }
+
+    static List<Link> route(List<Node> nodes, List<Edge> edges, Set<Edge> needSpace) {
         var byId = index(nodes);
         var order = new ArrayList<Integer>();
         var incoming = new HashMap<String, Integer>();
@@ -82,7 +98,7 @@ final class PlanGraphRouting {
                 var segment = List.of(new Segment(source.outlet(), source.centerY(), target.inlet(), target.centerY()));
                 var straight = new Link(edge.source, edge.target, segment, segment);
                 var cost = assess(nodes, byId, straight, placed, top, bottom);
-                if (cost.hits == 0 && cost.overlaps == 0 && cost.contacts == 0 && cost.crossings == 0) {
+                if (cost.clear() && cost.crossings == 0) {
                     result[i] = straight; placed.add(straight);
                     continue;
                 }
@@ -93,13 +109,16 @@ final class PlanGraphRouting {
             var obstacles = nodes.stream().filter(n -> n.x + n.size > min && n.x <= max).toList();
             var neighbors = placed.stream().filter(w -> byId.get(w.source).outlet() <= max
                     && byId.get(w.target).inlet() >= min).toList();
-            for (var segments : candidates(source, target, obstacles, top, bottom,
-                    outgoing.get(edge.source) > 1, incoming.get(edge.target) > 1)) {
+            // 同时分流和汇流时，两端横线都可能共用。加宽重试优先用已有候选里的独立中段，仍然先避开障碍。
+            // Both ends can be shared. In the wider retry, prefer an existing clear dogleg with its own middle span.
+            boolean fork = outgoing.get(edge.source) > 1, join = incoming.get(edge.target) > 1;
+            boolean preferMiddle = fork && join && source.centerY() != target.centerY() && needSpace.contains(edge);
+            for (var segments : candidates(source, target, obstacles, top, bottom, fork, join)) {
                 var link = new Link(edge.source, edge.target, segments, segments);
                 var candidateScore = assess(obstacles, byId, link, neighbors, top, bottom);
-                if (bestScore == null || candidateScore.compareTo(bestScore) < 0) {
+                if (candidateScore.preferredTo(bestScore, preferMiddle)) {
                     best = link; bestScore = candidateScore;
-                    if (candidateScore.hits == 0 && candidateScore.overlaps == 0 && candidateScore.contacts == 0
+                    if (!preferMiddle && candidateScore.clear()
                             && candidateScore.crossings == 0 && candidateScore.outside == 0 && candidateScore.bends <= 2
                             && candidateScore.length == target.inlet() - source.outlet()
                                     + Math.abs(source.centerY() - target.centerY())) break;
@@ -112,7 +131,7 @@ final class PlanGraphRouting {
 
     // 极密图的退路只走一次，不枚举更多候选。各来源的第一条线水平引出，其余横线各占预留行。
     // Dense fallback is a single pass. Start at the source height, then use one reserved row per additional outlet.
-    static List<Link> reserved(List<Node> nodes, List<Edge> edges, Map<String, Integer> lanes) {
+    static List<Link> reserved(List<Node> nodes, List<Edge> edges, Map<String, Integer> lanes, int branchSpacing) {
         var byId = index(nodes);
         var branches = new HashMap<String, Integer>();
         var links = new ArrayList<Link>();
@@ -124,7 +143,7 @@ final class PlanGraphRouting {
                 left = from.x + Node.ITEM + LANE;
                 right = lanes.get(edge.target);
                 int outlet = branches.merge(edge.source, 1, Integer::sum);
-                if (outlet > 1) y += 18 + (outlet - 2) * LANE;
+                if (outlet > 1) y += 18 + (outlet - 2) * branchSpacing;
             }
             var path = simplify(dogleg(from.outlet(), from.centerY(), to.inlet(), to.centerY(), left, right, y));
             links.add(new Link(edge.source, edge.target, path, List.of()));
@@ -136,6 +155,53 @@ final class PlanGraphRouting {
         var rendered = new ArrayList<Link>();
         for (var link : logical) rendered.add(new Link(link.source, link.target, link.segments, strokes(link, logical)));
         return List.copyOf(rendered);
+    }
+
+    // 在独占的一段横线上标用量。用未剪断的逻辑线扣除交叉和共享部分，数字不能盖住断口或跨到另一条支路。
+    // Label only an exclusive horizontal span. Uncut geometry excludes crossings and shared trunks, including visible gaps.
+    static Mark placeLabel(List<Node> nodes, List<Link> links, Link link, List<Mark> placed, int width) {
+        var cuts = new ArrayList<Span>();
+        for (int offset : new int[]{-Mark.HEIGHT - 2, 3}) {
+            int widest = width - 1;
+            Mark best = null;
+            for (var base : link.segments) {
+                if (vertical(base) || Math.abs(base.x2 - base.x1) < width + 5) continue;
+                int y = base.y1 + offset;
+                int top = Math.min(base.y1, y) - 2, bottom = Math.max(base.y1, y + Mark.HEIGHT - 1) + 2;
+                int left = Math.min(base.x1, base.x2) + 3, right = Math.max(base.x1, base.x2) - 2;
+                cuts.clear();
+                for (var node : nodes) {
+                    if (node.y - 3 > bottom || node.y + node.size + 2 < top) continue;
+                    // 折叠标记在物品框左边。当前线的终点有可见输入，不会折叠。
+                    // The fold marker extends left of the frame. A visible input's destination cannot be folded.
+                    int margin = node.size == Node.ITEM && !node.id.equals(link.target) ? 8 : 3;
+                    if (node.x - margin < right && node.x + node.size + 3 > left)
+                        cuts.add(new Span(node.x - margin, node.x + node.size + 3));
+                }
+                for (var wire : links) for (var part : wire.segments) {
+                    if ((wire == link && part == base) || !intersects(part, left - 3, top, right + 2, bottom)) continue;
+                    cuts.add(new Span(Math.min(part.x1, part.x2) - 2, Math.max(part.x1, part.x2) + 3));
+                }
+                for (var mark : placed) if (mark.y <= bottom && mark.y + Mark.HEIGHT > top
+                        && mark.x - 2 < right && mark.x + mark.width + 2 > left)
+                    cuts.add(new Span(mark.x - 2, mark.x + mark.width + 2));
+                // 区间扫描与线段的像素长度无关。实在放不下时仍可在悬停提示中查用量。
+                // Scan intervals, never pixels. If neither side is clear the amount stays available in the tooltip.
+                cuts.sort(Comparator.comparingInt(Span::start));
+                cuts.add(new Span(right, right));
+                for (var cut : cuts) {
+                    int available = Math.min(right, cut.start) - left;
+                    if (available > widest) {
+                        widest = available;
+                        best = new Mark(left + (available - width) / 2, y, width);
+                    }
+                    left = Math.max(left, cut.end);
+                    if (left >= right) break;
+                }
+            }
+            if (best != null) return best;
+        }
+        return null;
     }
 
     static Score score(List<Node> nodes, List<Link> links) {
@@ -169,7 +235,7 @@ final class PlanGraphRouting {
         // 汇流点靠近消费者，分流点靠近共享产物。短距离内只在两者之间的空白走线。
         // Join near the consumer and branch near a shared output. Keep bends inside the free span.
         int from = source.x + source.size, to = target.x;
-        int margin = Math.clamp((to - from) / 3, 3, 12);
+        int margin = Math.clamp((to - from) / 3, 3, MAX_MARGIN);
         int left = from + margin, right = to - margin;
         var bends = new LinkedHashSet<Integer>();
         if (sharedOutput) bends.add(left);

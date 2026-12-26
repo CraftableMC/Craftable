@@ -312,6 +312,7 @@ final class GraphRoutingScenario {
             }
         }
         require(expected.isEmpty(), name + " omitted wires " + expected);
+        verifyLabels(graph, name);
         for (int i = 0; i < links.size(); i++) for (int j = i + 1; j < links.size(); j++) {
             var a = links.get(i); var b = links.get(j);
             if (sharesEndpoint(a, b)) continue;
@@ -322,6 +323,27 @@ final class GraphRoutingScenario {
             require(a.x() + a.size() + 2 <= b.x() || b.x() + b.size() + 2 <= a.x()
                     || a.y() + a.size() + 2 <= b.y() || b.y() + b.size() + 2 <= a.y(),
                     name + " overlaps nodes " + a.id() + " / " + b.id());
+        }
+    }
+
+    // 用游戏字体和实际描边核对文字占位，避免只在等宽的几何样例里放得下。
+    // Check the real font and outlined wires as well as the synthetic fixed-width routing cases.
+    private static void verifyLabels(PlanGraphWidget graph, String name) {
+        var font = net.minecraft.client.Minecraft.getInstance().font;
+        var labeled = new HashSet<Edge>();
+        for (var label : graph.labels()) {
+            int x = label.x(), y = label.y(), right = x + font.width(Integer.toString(label.count())), bottom = y + 9;
+            require(labeled.add(new Edge(label.link().source(), label.link().target())), name + " labeled a wire twice");
+            for (var other : graph.labels()) if (other != label)
+                require(right < other.x() || other.x() + font.width(Integer.toString(other.count())) < x
+                                || bottom < other.y() || other.y() + 9 < y, name + " overlapping amounts");
+            for (var node : graph.routingNodes())
+                require(right < node.x() || node.x() + node.size() <= x || bottom < node.y() || node.y() + node.size() <= y,
+                        name + " amount covers " + node.id());
+            for (var link : graph.connections()) for (var s : link.segments())
+                require(right < Math.min(s.x1(), s.x2()) - 1 || Math.max(s.x1(), s.x2()) + 1 < x
+                                || bottom < Math.min(s.y1(), s.y2()) - 1 || Math.max(s.y1(), s.y2()) + 1 < y,
+                        name + " amount touches a wire or crossing gap " + label);
         }
     }
 
