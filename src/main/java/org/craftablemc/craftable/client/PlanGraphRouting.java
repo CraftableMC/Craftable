@@ -19,17 +19,29 @@ final class PlanGraphRouting {
 
     // 物品的端点藏在进度框内。工作站没有底板，线芯和 1px 描边都要停在图标之外。
     // Item endpoints sit under their frames. At a bare station, stop both the core and outline outside the icon.
-    record Node(String id, int x, int y, int size) {
+    record Node(String id, int x, int y, Kind kind) {
         static final int ITEM = 26, STATION = 16, JUNCTION = 1;
-        Node(String id, int x, int y) { this(id, x, y, ITEM); }
-        int centerY() { return y + size / 2; }
-        int inlet() { return size == STATION ? x - 2 : x + size / 2; }
-        int outlet() { return size == STATION ? x + size + 1 : x + size / 2; }
+        enum Kind {
+            ITEM(Node.ITEM), STATION(Node.STATION), JUNCTION(Node.JUNCTION);
+
+            final int size;
+            Kind(int size) { this.size = size; }
+        }
+        Node(String id, int x, int y) { this(id, x, y, Kind.ITEM); }
+        int size() { return kind.size; }
+        int centerY() { return y + size() / 2; }
+        int inlet() { return kind == Kind.STATION ? x - 2 : x + size() / 2; }
+        int outlet() { return kind == Kind.STATION ? x + size() + 1 : x + size() / 2; }
     }
     record Edge(String source, String target) {}
     record Segment(int x1, int y1, int x2, int y2) {}
     record Mark(int x, int y, int width) {
         static final int HEIGHT = 10;
+
+        boolean conflicts(Mark other) {
+            return x < other.x + other.width + 2 && other.x < x + width + 2
+                    && y < other.y + HEIGHT + 2 && other.y < y + HEIGHT + 2;
+        }
     }
     private record Span(int start, int end) {}
     record Link(String source, String target, List<Segment> segments, List<Segment> strokes) {
@@ -77,7 +89,7 @@ final class PlanGraphRouting {
         var placed = new ArrayList<Link>();
         var result = new Link[edges.size()];
         int top = nodes.stream().mapToInt(Node::y).min().orElse(0);
-        int bottom = nodes.stream().mapToInt(n -> n.y + n.size).max().orElse(0);
+        int bottom = nodes.stream().mapToInt(n -> n.y + n.size()).max().orElse(0);
         for (int i : order) {
             var edge = edges.get(i);
             var source = byId.get(edge.source); var target = byId.get(edge.target);
@@ -96,7 +108,7 @@ final class PlanGraphRouting {
             // 候选线只在两个端口之间折返。密集画布上，每条边只筛一次可能相遇的物件和旧线。
             // Candidate bends stay between the ports. Filter potential obstacles once per edge on a dense canvas.
             int min = source.outlet() - 2, max = target.inlet() + 2;
-            var obstacles = nodes.stream().filter(n -> n.x + n.size > min && n.x <= max).toList();
+            var obstacles = nodes.stream().filter(n -> n.x + n.size() > min && n.x <= max).toList();
             var neighbors = placed.stream().filter(w -> byId.get(w.source).outlet() <= max
                     && byId.get(w.target).inlet() >= min).toList();
             boolean fork = outgoing.get(edge.source) > 1, join = incoming.get(edge.target) > 1;
@@ -126,7 +138,7 @@ final class PlanGraphRouting {
             var from = byId.get(edge.source);
             var to = byId.get(edge.target);
             int left = to.x - LANE, right = left, y = from.centerY();
-            if (from.size == Node.ITEM) {
+            if (from.kind == Node.Kind.ITEM) {
                 left = from.x + Node.ITEM + LANE;
                 right = lanes.get(edge.target);
                 int outlet = branches.merge(edge.source, 1, Integer::sum);
@@ -144,8 +156,8 @@ final class PlanGraphRouting {
         return List.copyOf(rendered);
     }
 
-    // 只有同一物品的去向或同一步的原料会同时标数，其他分支可复用空间。
-    // Only branches of one source or inputs of one step appear together. Other marks may reuse space.
+    // 局部查看时只需同时容纳同一来源或同一步的用量。Alt 再从预留位置里消除跨分支的冲突。
+    // Local labels need room only for one source or step. Alt resolves conflicts between branches using the saved positions.
     static final class LabelSlots {
         private final List<Node> nodes;
         private final List<Link> links;
@@ -156,24 +168,25 @@ final class PlanGraphRouting {
             this.links = links;
         }
 
-        Mark place(Link link, int width) {
+        List<Mark> positions(Link link, int width) {
             var from = outgoing.computeIfAbsent(link.source, ignored -> new ArrayList<>());
             var to = incoming.computeIfAbsent(link.target, ignored -> new ArrayList<>());
             var simultaneous = new ArrayList<>(from);
             simultaneous.addAll(to);
-            var mark = placeLabel(nodes, links, link, simultaneous, width);
-            if (mark != null) {
-                from.add(mark);
-                to.add(mark);
+            var options = labelPositions(nodes, links, link, simultaneous, width);
+            if (!options.isEmpty()) {
+                from.add(options.getFirst());
+                to.add(options.getFirst());
             }
-            return mark;
+            return options;
         }
     }
 
     // 在独占的一段横线上标用量。用未剪断的逻辑线扣除交叉和共享部分，数字不能盖住断口或跨到另一条支路。
     // Label only an exclusive horizontal span. Uncut geometry excludes crossings and shared trunks, including visible gaps.
-    static Mark placeLabel(List<Node> nodes, List<Link> links, Link link, List<Mark> placed, int width) {
+    static List<Mark> labelPositions(List<Node> nodes, List<Link> links, Link link, List<Mark> placed, int width) {
         var cuts = new ArrayList<Span>();
+        var options = new ArrayList<Mark>(6);
         for (int offset : new int[]{-Mark.HEIGHT - 2, 3}) {
             int widest = width - 1;
             Mark best = null;
@@ -184,12 +197,12 @@ final class PlanGraphRouting {
                 int left = Math.min(base.x1, base.x2) + 3, right = Math.max(base.x1, base.x2) - 2;
                 cuts.clear();
                 for (var node : nodes) {
-                    if (node.y - 3 > bottom || node.y + node.size + 2 < top) continue;
+                    if (node.y - 3 > bottom || node.y + node.size() + 2 < top) continue;
                     // 折叠标记在物品框左边。当前线的终点有可见输入，不会折叠。
                     // The fold marker extends left of the frame. A visible input's destination cannot be folded.
-                    int margin = node.size == Node.ITEM && !node.id.equals(link.target) ? 8 : 3;
-                    if (node.x - margin < right && node.x + node.size + 3 > left)
-                        cuts.add(new Span(node.x - margin, node.x + node.size + 3));
+                    int margin = node.kind == Node.Kind.ITEM && !node.id.equals(link.target) ? 8 : 3;
+                    if (node.x - margin < right && node.x + node.size() + 3 > left)
+                        cuts.add(new Span(node.x - margin, node.x + node.size() + 3));
                 }
                 for (var wire : links) for (var part : wire.segments) {
                     if ((wire == link && part == base) || !intersects(part, left - 3, top, right + 2, bottom)) continue;
@@ -212,15 +225,21 @@ final class PlanGraphRouting {
                     if (left >= right) break;
                 }
             }
-            if (best != null) return best;
+            // 上下各保留最宽空段的中心和两端。常态首选位置不变，全量查看时无需再扫描连线。
+            // Keep the center and ends of the widest span on each side. Local placement stays first, and Alt never scans wires.
+            if (best == null) continue;
+            options.add(best);
+            int slack = widest - width;
+            if (slack >= 2) options.add(new Mark(best.x - slack / 2, best.y, width));
+            if (slack > 0) options.add(new Mark(best.x + slack - slack / 2, best.y, width));
         }
-        return null;
+        return List.copyOf(options);
     }
 
     static Score score(List<Node> nodes, List<Link> links) {
         var byId = index(nodes);
         int top = nodes.stream().mapToInt(Node::y).min().orElse(0);
-        int bottom = nodes.stream().mapToInt(n -> n.y + n.size).max().orElse(0);
+        int bottom = nodes.stream().mapToInt(n -> n.y + n.size()).max().orElse(0);
         int hits = 0, overlaps = 0, contacts = 0, crossings = 0, outside = 0, bends = 0;
         long length = 0;
         var previous = new ArrayList<Link>();
@@ -247,7 +266,7 @@ final class PlanGraphRouting {
         if (y1 == y2) add(result, List.of(new Segment(x1, y1, x2, y2)));
         // 汇流点靠近消费者，分流点靠近共享产物。短距离内只在两者之间的空白走线。
         // Join near the consumer and branch near a shared output. Keep bends inside the free span.
-        int from = source.x + source.size, to = target.x;
+        int from = source.x + source.size(), to = target.x;
         int margin = Math.clamp((to - from) / 3, 3, MAX_MARGIN);
         int left = from + margin, right = to - margin;
         var bends = new LinkedHashSet<Integer>();
@@ -259,7 +278,7 @@ final class PlanGraphRouting {
             add(result, List.of(new Segment(x1, y1, x, y1), new Segment(x, y1, x, y2), new Segment(x, y2, x2, y2)));
         var rows = new LinkedHashSet<Integer>();
         rows.add((y1 + y2) / 2); rows.add(y1 - 18); rows.add(y1 + 18); rows.add(y2 - 18); rows.add(y2 + 18);
-        for (var node : nodes) { rows.add(node.y - 5); rows.add(node.y + node.size + 5); }
+        for (var node : nodes) { rows.add(node.y - 5); rows.add(node.y + node.size() + 5); }
         var local = rows.stream().filter(y -> y >= top - 8 && y <= bottom + 8)
                 .sorted(Comparator.<Integer>comparingInt(y -> Math.abs(y - y1) + Math.abs(y - y2))
                         .thenComparingInt(y -> y)).limit(14).toList();
@@ -269,8 +288,8 @@ final class PlanGraphRouting {
         // edge (which made a same-row demand enter its consumer twice).
         // Keep hidden offsets for independent one-to-one edges: they separate
         // opposing buses without merging unrelated same-row horizontal lines.
-        int[] starts = sharedOutput || source.size != Node.ITEM ? new int[]{0} : new int[]{-6, 6};
-        int[] ends = sharedInput || target.size != Node.ITEM ? new int[]{0} : new int[]{-6, 6};
+        int[] starts = sharedOutput || source.kind != Node.Kind.ITEM ? new int[]{0} : new int[]{-6, 6};
+        int[] ends = sharedInput || target.kind != Node.Kind.ITEM ? new int[]{0} : new int[]{-6, 6};
         for (int start : starts) for (int end : ends)
             for (int x : new int[]{right, left})
                 if (x > from + 1 && x < to - 2)
@@ -325,7 +344,7 @@ final class PlanGraphRouting {
         if (source == null || target == null || source.x >= target.x) hits++;
         for (var node : nodes) if (!node.id.equals(link.source) && !node.id.equals(link.target)) {
             for (var segment : link.segments) if (intersects(segment, node.x - 2, node.y - 2,
-                    node.x + node.size + 1, node.y + node.size + 1)) {
+                    node.x + node.size() + 1, node.y + node.size() + 1)) {
                 hits++; break;
             }
         }

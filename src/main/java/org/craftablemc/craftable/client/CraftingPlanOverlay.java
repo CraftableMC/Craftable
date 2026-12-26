@@ -5,6 +5,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.BooleanSupplier;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractSliderButton;
@@ -33,6 +34,7 @@ import org.craftablemc.craftable.network.CreateRecipeResultPayload;
 import org.craftablemc.craftable.planner.CraftPlan;
 import org.craftablemc.craftable.planner.CraftRequest;
 import org.craftablemc.craftable.planner.PlanView;
+import org.lwjgl.glfw.GLFW;
 
 /**
  * 中文：嵌入父菜单的输入/渲染层，不替换 Minecraft 的当前 Screen，也不接管槽位生命周期。
@@ -88,6 +90,13 @@ public final class CraftingPlanOverlay extends Screen {
     private List<Object> singleRoute = List.of();
     private boolean routeChanged;
     private PlanGraphWidget graph;
+    private BooleanSupplier control = Screen::hasControlDown;
+    private BooleanSupplier alt = () -> Minecraft.getInstance().isWindowActive() && Screen.hasAltDown();
+
+    void graphModifiers(BooleanSupplier control, BooleanSupplier alt) {
+        this.control = control;
+        this.alt = alt;
+    }
     private CountSlider slider;
     private Button create;
     private RefreshButton refresh;
@@ -140,11 +149,20 @@ public final class CraftingPlanOverlay extends Screen {
         return current != null && current.parent == screen ? current : null;
     }
 
+    @Override protected void repositionElements() {
+        boolean restore = getFocused() == graph && graph != null;
+        super.repositionElements();
+        if (restore && pane == Pane.GRAPH) setFocused(graph);
+    }
+
     @Override protected void init() {
         clearWidgets();
         int available = Math.max(180, width - 28);
         int sliderWidth = available * 65 / 100;
-        graph = addRenderableWidget(new PlanGraphWidget(14, 14, available, Math.max(30, height - 76), this::choose));
+        int canvasHeight = Math.max(30, height - 76);
+        if (graph == null) graph = new PlanGraphWidget(14, 14, available, canvasHeight, this::choose);
+        else graph.resize(available, canvasHeight);
+        addRenderableWidget(graph);
         stations.resize(graph.getX(), graph.getRight());
         graph.editing(choicePath);
         if (displayedView != null) graph.show(displayedView, displayedAlternativeGroups);
@@ -750,15 +768,20 @@ public final class CraftingPlanOverlay extends Screen {
         int pointer = mx;
         if (press == Press.STATIONS || choosing && (choicePage.over(mx, my) || press != Press.NONE)) mx = -1;
         boolean overStations = graph.visible && stationBar().over(mx, my);
+        // 提示和链图共用同一次命中。浮窗或箭头遮挡时，立即恢复原有的链图焦点。
+        // One hit drives both the tooltip and the graph. A popup or arrow restores the previous graph focus.
+        var station = overStations ? stations.iconAt(mx, my) : null;
+        graph.stationHover(station == null ? null : station.capability());
+        // 每帧读取按键，切屏或失焦时即使没收到释放事件也能恢复局部标数。
+        // Sample the physical key so a lost release on screen or focus changes cannot latch all amounts.
+        graph.showAmounts(graph.visible && alt.getAsBoolean());
+        graph.covered(overRefresh(mx, my) || overStations);
         // 原版控件即使禁用仍会更新悬停和提示。浮窗打开后只允许查看露出的画布与清单。
         // Vanilla widgets still track hover when disabled. Only the exposed graph and material list stay interactive.
         boolean overControls = choosing && (overRefresh(mx, my) || my >= slider.getY());
         super.render(g, overStations || overControls ? -1 : mx, my, partialTick);
         if (graph.visible) stations.render(g, mx, my);
-        if (overStations) {
-            var icon = stations.iconAt(mx, my);
-            if (!icon.isEmpty()) g.renderTooltip(font, text("workstation_available", icon.getHoverName()), mx, my);
-        }
+        if (station != null) g.renderTooltip(font, text("workstation_available", station.name()), mx, my);
         if (pane == Pane.COSTS) {
             g.fill(14, 14, width - 14, height - 62, 0xFF353535);
             g.enableScissor(18, 18, width - 18, height - 64);
@@ -816,8 +839,7 @@ public final class CraftingPlanOverlay extends Screen {
         int available = ClientBrowsePlanner.availableWorkstations();
         if (available != stationMask) {
             stationMask = available;
-            stations.show(WorkstationIcon.ICONS.stream().filter(icon -> (available & icon.capability().bit()) != 0)
-                    .map(WorkstationIcon::stack).toList());
+            stations.show(WorkstationIcon.ICONS.stream().filter(icon -> (available & icon.capability().bit()) != 0).toList());
         }
         return stations;
     }
@@ -912,12 +934,13 @@ public final class CraftingPlanOverlay extends Screen {
         if (pane == Pane.COSTS) {
             scroll = Math.max(0, Math.min(Math.max(0, wrappedRows.size() * 12 - (height - 82)), scroll - (int) (dy * 24))); return true;
         }
-        if (pane == Pane.CHOICES) {
-            if (overCanvas(x, y)) graph.mouseScrolled(x, y, dx, dy);
+        if (overRefresh(x, y)) return true;
+        if (graph.isMouseOver(x, y)) {
+            if (control.getAsBoolean()) graph.zoomAt(x, y, (int) Math.signum(dy));
+            else graph.mouseScrolled(x, y, dx, dy);
             return true;
         }
-        if (overRefresh(x, y)) return true;
-        return super.mouseScrolled(x, y, dx, dy);
+        return pane == Pane.CHOICES || super.mouseScrolled(x, y, dx, dy);
     }
 
     @Override public boolean mouseClicked(double x, double y, int button) {
@@ -998,6 +1021,11 @@ public final class CraftingPlanOverlay extends Screen {
 
     @Override public boolean keyPressed(int key, int scan, int modifiers) {
         if (key == 256) { onClose(); return true; }
+        if (graph.visible && (key == GLFW.GLFW_KEY_0 || key == GLFW.GLFW_KEY_KP_0)
+                && ((modifiers & GLFW.GLFW_MOD_CONTROL) != 0 || control.getAsBoolean())) {
+            graph.resetView();
+            return true;
+        }
         var before = pane;
         boolean used = pane == Pane.CHOICES ? choicePage.keyPressed(key, scan, modifiers) : super.keyPressed(key, scan, modifiers);
         if (before != pane) focusPane();

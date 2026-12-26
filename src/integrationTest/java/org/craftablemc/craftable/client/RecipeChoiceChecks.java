@@ -15,6 +15,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.MouseHandler;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
@@ -451,6 +452,23 @@ final class RecipeChoiceChecks {
         scroll(page, 1);
         require(page.pageIndex() == index - 1 && root.equals(root(overlay)), "Popup wheel also panned the graph");
         scroll(page, -1);
+        // 同一轮滚动先落在浮窗内，再移到露出的画布。按下 Ctrl 不能抢走浮窗的翻页。
+        // Hold Ctrl across both layers. The chooser keeps its wheel before the exposed canvas can zoom.
+        var graph = (PlanGraphWidget) widget(overlay, "graph");
+        overlay.graphModifiers(() -> true, () -> false);
+        try {
+            scroll(page, 1);
+            require(page.pageIndex() == index - 1 && graph.scale() == 1 && root.equals(root(overlay)),
+                    "Ctrl-wheel reached the canvas through the popup");
+            scroll(page, -1);
+            scroll(x, y, 1);
+            require(page.pageIndex() == index && graph.scale() == 1.25 && before.equals(page.getRectangle()),
+                    "Zooming the exposed graph moved or resized the chooser");
+            scroll(x, y, -1);
+            require(graph.scale() == 1 && root.equals(root(overlay)), "Reversing zoom displaced the edited node");
+        } finally {
+            overlay.graphModifiers(Screen::hasControlDown, () -> Minecraft.getInstance().isWindowActive() && Screen.hasAltDown());
+        }
         drag(x, y, x - 30, y);
         require(page.visible && before.equals(page.getRectangle()) && root(overlay).left() == root.left() - 30
                         && root(overlay).top() == root.top() && page.pageIndex() == index,
@@ -498,7 +516,8 @@ final class RecipeChoiceChecks {
         var graph = (PlanGraphWidget) widget(overlay, "graph");
         for (var cell : graph.items()) {
             if (!cell.root()) continue;
-            return new ScreenRectangle(graph.x(cell), graph.y(cell), 26, 26);
+            int size = (int) Math.round(PlanGraphRouting.Node.ITEM * graph.scale());
+            return new ScreenRectangle(graph.x(cell), graph.y(cell), size, size);
         }
         throw new AssertionError("Recipe details did not render a root node");
     }

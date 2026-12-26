@@ -14,6 +14,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.Ingredient;
 import org.craftablemc.craftable.api.CraftingResultCode;
+import org.craftablemc.craftable.client.PlanGraphLayout.Label;
 import org.craftablemc.craftable.client.PlanGraphProjection.Cell;
 import org.craftablemc.craftable.client.PlanGraphRouting.Edge;
 import org.craftablemc.craftable.client.PlanGraphRouting.Link;
@@ -154,8 +155,15 @@ final class GraphRoutingScenario {
         if (branch != null) {
             var branchId = branch.id;
             selected.clear();
+            // 折叠期间一直按住 Alt，不移动鼠标。新布局须自行换上当前分支的用量，不能等下一次按键。
+            // Hold Alt across a fold without moving the pointer. Replacement labels cannot wait for another key press.
+            graph.showAmounts(true);
+            var expanded = graph.visibleLabels();
             require(graph.foldAt(graph.x(branch) + 8, graph.y(branch) + 8) && selected.isEmpty(),
                     name + " right-click failed to fold or opened recipe selection");
+            graph.highlight("");
+            require(graph.visibleLabels().equals(graph.layoutResult().allLabels(List.of())),
+                    name + " held Alt lost amounts or left stale labels after folding");
             verifyGeometry(graph, name + "-collapsed", branchId);
             require(graph.connections().stream().noneMatch(l -> l.target().equals(branchId)),
                     name + " collapse left incoming wires visible");
@@ -166,6 +174,10 @@ final class GraphRoutingScenario {
             require(graph.items().size() == count && graph.x(root) == x - 23 && graph.y(root) == y + 17 && selected.isEmpty(),
                     name + " expansion changed count, pan or selection");
             verifyGeometry(graph, name + "-expanded");
+            graph.highlight("");
+            require(graph.visibleLabels().equals(expanded), name + " held Alt failed to restore the expanded branches");
+            graph.showAmounts(false);
+            require(graph.visibleLabels().isEmpty(), name + " Alt release left expanded branches labeled");
         }
         require(identity.equals(view.reviewIdentity()), name + " mutated reviewed operations/costs");
     }
@@ -227,13 +239,13 @@ final class GraphRoutingScenario {
         for (var consumer : graph.routingNodes()) {
             var incoming = graph.connections().stream().filter(l -> l.target().equals(consumer.id())).toList();
             if (incoming.size() < 2) continue;
-            int x = consumer.size() == Node.STATION ? consumer.x() - 2 : consumer.x(), y = consumer.centerY();
+            int x = consumer.kind() == Node.Kind.STATION ? consumer.x() - 2 : consumer.x(), y = consumer.centerY();
             for (var link : incoming) {
                 var ports = new HashSet<Integer>();
                 for (var s : link.segments()) if (s.y1() == s.y2() && Math.min(s.x1(), s.x2()) < x
                         && Math.max(s.x1(), s.x2()) >= x) ports.add(s.y1());
                 require(ports.equals(Set.of(y)), name + " gave consumer " + consumer.id() + " multiple external input ports " + ports);
-                require(strokeContains(link, x - 1, y) && strokeContains(link, x + (consumer.size() == Node.ITEM ? 1 : 0), y),
+                require(strokeContains(link, x - 1, y) && strokeContains(link, x + (consumer.kind() == Node.Kind.ITEM ? 1 : 0), y),
                         name + " broke a legitimate consumer inlet in the rendered strokes");
             }
         }
@@ -269,7 +281,7 @@ final class GraphRoutingScenario {
         var links = graph.connections();
         var expected = new HashSet<Edge>();
         for (var item : graph.items()) {
-            require(byId.containsKey(item.id) && byId.get(item.id).size() == Node.ITEM, name + " routing lost an item");
+            require(byId.containsKey(item.id) && byId.get(item.id).kind() == Node.Kind.ITEM, name + " routing lost an item");
             if (!item.primary.isEmpty()) continue;
             if (item.id.equals(folded)) {
                 require(!byId.containsKey(item.stepId()), name + " kept the hidden station after folding");
@@ -279,11 +291,18 @@ final class GraphRoutingScenario {
             if (item.hasStation() || !item.secondary.isEmpty()) {
                 target = item.stepId();
                 var step = byId.get(target);
-                require(step != null && step.size() == (item.hasStation() ? Node.STATION : Node.JUNCTION),
+                require(step != null && step.kind() == (item.hasStation() ? Node.Kind.STATION : Node.Kind.JUNCTION),
                         name + " missing processing step " + target);
-                if (item.hasStation()) require(graph.x(target) - graph.x(item) == step.x() - byId.get(item.id).x()
-                        && graph.y(target) - graph.y(item) == step.y() - byId.get(item.id).y(),
-                        name + " drew the workstation outside its reserved space");
+                if (item.hasStation()) {
+                    // 两端各自取整，非整数倍率下相对距离可能差不到一像素。
+                    // Each endpoint is rounded separately, so a fractional zoom can shift the distance by less than a pixel.
+                    var product = byId.get(item.id);
+                    double dx = (step.x() - product.x()) * graph.scale();
+                    double dy = (step.y() - product.y()) * graph.scale();
+                    require(Math.abs(graph.x(target) - graph.x(item) - dx) < 1
+                                    && Math.abs(graph.y(target) - graph.y(item) - dy) < 1,
+                            name + " drew the workstation outside its reserved space");
+                }
                 expected.add(new Edge(target, item.id));
                 for (String output : item.secondary) expected.add(new Edge(target, output));
             }
@@ -294,10 +313,10 @@ final class GraphRoutingScenario {
             var target = byId.get(link.target());
             require(source != null && target != null && source.x() < target.x(), name + " missing or reversed endpoints " + link);
             require(expected.remove(new Edge(link.source(), link.target())), name + " duplicate or unrelated wire " + link);
-            if (source.size() == Node.STATION)
+            if (source.kind() == Node.Kind.STATION)
                 require(strokeContains(link, source.x() + source.size() + 1, source.centerY()),
                         name + " disconnected station output " + source.id());
-            if (target.size() == Node.STATION)
+            if (target.kind() == Node.Kind.STATION)
                 require(strokeContains(link, target.x() - 2, target.centerY()),
                         name + " disconnected station input " + target.id());
             for (var s : link.segments()) {
@@ -305,7 +324,7 @@ final class GraphRoutingScenario {
                 for (var c : nodes) {
                     // 物品端口藏在图框内。工作站没有图框，线及描边都要在图标外停止。
                     // Item ports sit under their frames. A station has no frame, so even its own wires must stop outside.
-                    if ((c == source || c == target) && c.size() != Node.STATION) continue;
+                    if ((c == source || c == target) && c.kind() != Node.Kind.STATION) continue;
                     require(Math.max(s.x1(), s.x2()) + 1 < c.x() || Math.min(s.x1(), s.x2()) - 1 >= c.x() + c.size()
                             || Math.max(s.y1(), s.y2()) + 1 < c.y() || Math.min(s.y1(), s.y2()) - 1 >= c.y() + c.size(),
                             name + " stroke touches " + c.id() + " along " + s);
@@ -330,12 +349,25 @@ final class GraphRoutingScenario {
     // 用游戏字体和实际描边核对文字占位，避免只在等宽的几何样例里放得下。
     // Check the real font and outlined wires as well as the synthetic fixed-width routing cases.
     private static void verifyLabels(PlanGraphWidget graph, String name) {
+        var layout = graph.layoutResult();
+        verifyLabels(graph, name, graph.labels(), false);
+        verifyLabels(graph, name + "-alt", layout.allLabels(List.of()), true);
+        // 逐个让真实分支优先。所有被关注的数字都应保留原位，其他分支可以换位或退回提示。
+        // Give each real branch priority. Focused amounts stay put while other branches may move or fall back to tooltips.
+        for (var group : graph.labels().stream().collect(Collectors.groupingBy(l -> l.link().target())).values()) {
+            var all = layout.allLabels(group);
+            require(all.containsAll(group), name + " Alt moved or lost a focused input amount");
+            verifyLabels(graph, name + "-focused-alt", all, true);
+        }
+    }
+
+    private static void verifyLabels(PlanGraphWidget graph, String name, List<Label> labels, boolean together) {
         var font = net.minecraft.client.Minecraft.getInstance().font;
         var labeled = new HashSet<Edge>();
-        for (var label : graph.labels()) {
+        for (var label : labels) {
             int x = label.x(), y = label.y(), right = x + font.width(Integer.toString(label.count())), bottom = y + 9;
             require(labeled.add(new Edge(label.link().source(), label.link().target())), name + " labeled a wire twice");
-            for (var other : graph.labels()) if (other != label && (other.link().source().equals(label.link().source())
+            for (var other : labels) if (other != label && (together || other.link().source().equals(label.link().source())
                     || other.link().target().equals(label.link().target())))
                 require(right < other.x() || other.x() + font.width(Integer.toString(other.count())) < x
                                 || bottom < other.y() || other.y() + 9 < y, name + " overlapping amounts");

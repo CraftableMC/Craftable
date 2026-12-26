@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -13,6 +14,7 @@ import java.util.function.ToIntFunction;
 import org.craftablemc.craftable.client.PlanGraphProjection.Cell;
 import org.craftablemc.craftable.client.PlanGraphRouting.Edge;
 import org.craftablemc.craftable.client.PlanGraphRouting.Link;
+import org.craftablemc.craftable.client.PlanGraphRouting.Mark;
 import org.craftablemc.craftable.client.PlanGraphRouting.Node;
 
 /**
@@ -21,8 +23,29 @@ import org.craftablemc.craftable.client.PlanGraphRouting.Node;
  */
 final class PlanGraphLayout {
     private static final int ROW = 36;
-    record Label(Link link, int count, int x, int y) {}
-    record Result(List<Cell> cells, List<Link> connections, List<Node> nodes, List<Label> labels) {}
+    record Label(Link link, int count, Mark mark, List<Mark> positions) {
+        int x() { return mark.x(); }
+        int y() { return mark.y(); }
+    }
+
+    record Result(List<Cell> cells, List<Link> connections, List<Node> nodes, List<Label> labels) {
+        // 先保留焦点附近的用量，再放其他分支。选不出空位时只省略数字，连线和提示里的用量始终不变。
+        // Keep focused amounts first. A crowded branch loses only its label, never its wire or tooltip amount.
+        List<Label> allLabels(List<Label> direct) {
+            var order = new LinkedHashSet<>(direct);
+            order.retainAll(labels);
+            order.addAll(labels);
+            var placed = new ArrayList<Label>();
+            for (var label : order) {
+                for (var mark : label.positions) {
+                    if (placed.stream().anyMatch(other -> mark.conflicts(other.mark))) continue;
+                    placed.add(mark == label.mark ? label : new Label(label.link, label.count, mark, label.positions));
+                    break;
+                }
+            }
+            return List.copyOf(placed);
+        }
+    }
 
     private final Map<String, Cell> all;
     private final Set<String> collapsed;
@@ -111,9 +134,8 @@ final class PlanGraphLayout {
             int count = target.usedFrom(source);
             if (count <= 0) continue;
             int width = widths.computeIfAbsent(count, n -> measure.applyAsInt(Integer.toString(n)) + 1);
-            var mark = slots.place(link, width);
-            if (mark == null) continue;
-            labels.add(new Label(link, count, mark.x(), mark.y()));
+            var positions = slots.positions(link, width);
+            if (!positions.isEmpty()) labels.add(new Label(link, count, positions.getFirst(), positions));
         }
         return List.copyOf(labels);
     }
@@ -241,8 +263,8 @@ final class PlanGraphLayout {
             // 先汇流再加工，最后从同一出口分出成品与返还物。无图标的多产出也保留汇合点。
             // Join inputs before processing, then split results from one port, even for a step without an icon.
             if (!inlet.equals(cell.id)) {
-                int size = cell.hasStation() ? Node.STATION : Node.JUNCTION;
-                nodes.add(new Node(inlet, position.x - stepOffset(cell), position.y + Node.ITEM / 2 - size / 2, size));
+                var kind = cell.hasStation() ? Node.Kind.STATION : Node.Kind.JUNCTION;
+                nodes.add(new Node(inlet, position.x - stepOffset(cell), position.y + Node.ITEM / 2 - kind.size / 2, kind));
                 edges.add(new Edge(inlet, cell.id));
                 for (var side : position.outputs) edges.add(new Edge(inlet, side.cell.id));
             }

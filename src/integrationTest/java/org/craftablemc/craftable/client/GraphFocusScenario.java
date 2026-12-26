@@ -92,6 +92,7 @@ final class GraphFocusScenario {
         sticks = item(graph, Items.STICK);
         capture(mc, screen, graph, "crimson", boards.id, Map.of(edge(boards.id, sticks.id), 2));
         verifyGold(mc, input, GraphSummaryScenario.review(mc, id("golden_chestplate")), projection);
+        GraphViewportScenario.verify(mc, fence, projection);
         System.out.println("GRAPH_FOCUS PASS idle, boards, station, root, keyboard, edit, fold, crimson, gold estimate/stock/live");
     }
 
@@ -146,8 +147,17 @@ final class GraphFocusScenario {
         changed.replaceAll((path, old) -> nuggets.id());
         var other = new CraftRequest(target, 1, false, false, CraftRequest.PartialPolicy.EXPLICIT_SAFE, changed);
         graph.show(missing);
+        // 换成金粒合成会多出工作台。当前编辑的金锭应该留在放大后的位置。
+        // Repacking nuggets adds a table. The edited ingot must keep its magnified screen position.
+        gold = item(graph, Items.GOLD_INGOT);
+        graph.editing(gold.paths.getFirst());
+        graph.zoomAt(graph.x(gold) + 12, graph.y(gold) + 12, 1);
+        int anchorX = graph.x(gold), anchorY = graph.y(gold);
         graph.show(PlanView.from(input, other, blocked, List.of(), List.of()));
         var repacked = item(graph, Items.GOLD_INGOT);
+        require(graph.scale() == 1.25 && Math.abs(graph.x(repacked) - anchorX) <= 1
+                        && Math.abs(graph.y(repacked) - anchorY) <= 1,
+                "Changing the pinned recipe reset zoom or displaced the edited ingot");
         require(repacked.estimated.getCount() == 8 && repacked.recipes.equals(List.of(nuggets.id()))
                         && repacked.hasStation() && graph.items().stream().noneMatch(c -> c.icon().is(Items.GOLD_BLOCK)),
                 "Changing the pinned recipe kept the old forecast, station or block");

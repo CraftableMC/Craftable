@@ -64,10 +64,10 @@ final class MixedMaterialScenario {
         require(view.reviewIdentity().equals(reviewed) && amount(view.consumed(), logA) == logsA
                 && amount(view.consumed(), logB) == logsB, "Display changed material accounting/review: " + target);
         GraphPresentationScenario.capture(graph, target + "-mixed-materials");
-        int pan = (int) field(PlanGraphWidget.class, graph, "panY");
+        double pan = graph.worldY(0);
         @SuppressWarnings("unchecked") var collapsed = (Set<String>) field(PlanGraphWidget.class, graph, "collapsed");
         collapsed.add((String) value(a, "id")); graph.show(view);
-        require((int) field(PlanGraphWidget.class, graph, "panY") == pan && view.reviewIdentity().equals(reviewed),
+        require(graph.worldY(0) == pan && view.reviewIdentity().equals(reviewed),
                 "Mixed collapse reset position or modified the reviewed plan");
         collapsed.clear(); graph.show(view);
         verifyInputs(graph, one(graph, boardsA), logA, logsA);
@@ -158,11 +158,11 @@ final class MixedMaterialScenario {
                 "Pooling inventory changed distinct chest/hook demands, production, leftovers or reviewed costs");
         GraphRoutingScenario.verifyGeometry(graph, "trapped-chest-shared-inventory");
         GraphPresentationScenario.capture(graph, "trapped-chest-shared-inventory");
-        int pan = (int) field(PlanGraphWidget.class, graph, "panY");
+        double pan = graph.worldY(0);
         @SuppressWarnings("unchecked") var collapsed = (Set<String>) field(PlanGraphWidget.class, graph, "collapsed");
         collapsed.add(chest); graph.show(view); collapsed.clear(); graph.show(view);
         require(amount(one(graph, BIRCH_LOG), "needs", BIRCH_LOG) == 5
-                && (int) field(PlanGraphWidget.class, graph, "panY") == pan && view.reviewIdentity().equals(reviewed),
+                && graph.worldY(0) == pan && view.reviewIdentity().equals(reviewed),
                 "Shared inventory collapse/refresh duplicated material or reset position");
         // 中文：相同资源名不证明库存来源；保留真实跨批木板引用，在只读视图中用不同显式生成批次替代原木提取以构造反例。
         // The same resource name is not proof of an inventory origin. Reuse

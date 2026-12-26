@@ -280,7 +280,7 @@
   "screen.craftable.plan.bucket_fuel": "用空桶接水时另需燃料。一只熔岩桶也能供热并接水。",
   "screen.craftable.plan.byproduct": "副产物",
   "screen.craftable.plan.remainder": "返还物",
-  "screen.craftable.plan.graph_help": "上下键选择物品或工作站，左右键移动视图，回车更换配方。右键或空格收起或展开。滚轮上下移动，Shift+滚轮左右移动。",
+  "screen.craftable.plan.graph_help": "上下键选择物品或工作站，左右键移动视图，回车更换配方。右键或空格收起或展开。滚轮上下移动，Shift+滚轮左右移动。Ctrl+滚轮缩放，Ctrl+0 复位。按住 Alt 查看各分支用量。",
   "screen.craftable.plan.possible_batch": "%s × %s 可做出 %s × %s",
   "screen.craftable.plan.estimate": "预计可做出 %s × %s",
   "screen.craftable.plan.step_count": "加工 %s 次",

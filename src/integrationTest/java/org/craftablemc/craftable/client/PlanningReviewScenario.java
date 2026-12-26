@@ -28,7 +28,7 @@ final class PlanningReviewScenario {
     private enum PartialRefresh { DISPLAY_PARTIAL, RESTORE_FULL, RESTORE_PARTIAL }
     private FullReview fullReview = FullReview.LOCAL_REVIEW;
     private PartialRefresh partialRefresh = PartialRefresh.DISPLAY_PARTIAL;
-    private int refreshedPanY;
+    private double refreshedPanY;
     private boolean preferenceLifecycleVerified;
     private boolean returnedFromChoices;
     private String editedStickPath;
@@ -207,7 +207,7 @@ final class PlanningReviewScenario {
                 require(((CraftRequest) field(overlay(), "intent")).partial(), "Partial frontier was not selected for read-only display");
                 var graph = (PlanGraphWidget) field(overlay(), "graph");
                 graph.mouseScrolled(graph.getX() + 2, graph.getY() + 2, 0, 1);
-                refreshedPanY = (int) field(graph, "panY");
+                refreshedPanY = graph.worldY(0);
                 mc.getSingleplayerServer().execute(() -> {
                     var chest = (ChestBlockEntity) serverPlayer().serverLevel().getBlockEntity(CHEST);
                     chest.setItem(1, new ItemStack(Items.DIAMOND, 3)); chest.setChanged();
@@ -218,7 +218,7 @@ final class PlanningReviewScenario {
             if (partialRefresh == PartialRefresh.RESTORE_FULL) {
                 if (draft().view().code() != CraftingResultCode.CREATED) return false;
                 require(!((CraftRequest) field(overlay(), "intent")).partial(), "Automatic full refresh retained partial intent");
-                require((int) field(field(overlay(), "graph"), "panY") == refreshedPanY, "Automatic refresh reset graph position");
+                require(((PlanGraphWidget) field(overlay(), "graph")).worldY(0) == refreshedPanY, "Automatic refresh reset graph position");
                 require(mc.player.getInventory().countItem(Items.DIAMOND_PICKAXE) == 0, "Auto-refresh crafted without a click");
                 mc.getSingleplayerServer().execute(() -> {
                     var chest = (ChestBlockEntity) serverPlayer().serverLevel().getBlockEntity(CHEST);

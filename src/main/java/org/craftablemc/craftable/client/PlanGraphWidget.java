@@ -47,8 +47,12 @@ final class PlanGraphWidget extends AbstractWidget {
     private int focusedCell;
     private boolean navigating;
     private int lastMouseX, lastMouseY;
-    private int panX, panY;
-    private int left, right, top, bottom;
+    private final PlanGraphViewport viewport;
+    private PlanGraphLayout.Result result;
+    private boolean allAmounts;
+    private boolean covered;
+    @Nullable private WorkstationCapability hoveredStation;
+    @Nullable private WorkstationCapability highlightedStation;
     private String editing = "";
     private String highlighted = "";
     private Set<String> lit = Set.of();
@@ -59,6 +63,7 @@ final class PlanGraphWidget extends AbstractWidget {
     PlanGraphWidget(int x, int y, int width, int height, Consumer<List<String>> select) {
         super(x, y, width, height, Component.translatable("screen.craftable.plan.graph"));
         this.select = select;
+        viewport = new PlanGraphViewport(x, y, width, height);
     }
 
     List<Cell> items() { return cells; }
@@ -66,10 +71,33 @@ final class PlanGraphWidget extends AbstractWidget {
     List<Link> connections() { return connections; }
     List<Label> labels() { return labels; }
     List<Label> visibleLabels() { return visibleLabels; }
-    int x(String id) { return getX() + positions.get(id).x() + panX; }
-    int y(String id) { return getY() + positions.get(id).y() + panY; }
+    PlanGraphLayout.Result layoutResult() { return result; }
+    double scale() { return viewport.scale(); }
+    double worldX(double x) { return viewport.worldX(x); }
+    double worldY(double y) { return viewport.worldY(y); }
+    int x(String id) { return (int) Math.round(viewport.screenX(positions.get(id).x())); }
+    int y(String id) { return (int) Math.round(viewport.screenY(positions.get(id).y())); }
     int x(Cell c) { return x(c.id); }
     int y(Cell c) { return y(c.id); }
+
+    void resize(int width, int height) {
+        setWidth(width);
+        setHeight(height);
+        viewport.resize(width, height);
+        var edited = editingCell();
+        if (edited != null) viewport.reveal(positions.get(edited.id));
+        else if (navigating && !navigation.isEmpty()) viewport.reveal(navigation.get(focusedCell));
+    }
+
+    void zoomAt(double x, double y, int steps) {
+        navigating = false;
+        viewport.zoomAt(x, y, steps);
+    }
+
+    void resetView() {
+        navigating = false;
+        viewport.reset();
+    }
 
     void show(PlanView view) {
         show(view, this.view == view ? alternativeGroups : Map.of());
@@ -93,7 +121,7 @@ final class PlanGraphWidget extends AbstractWidget {
         this.view = view;
         if (!changed && layoutFolds.equals(collapsed)) return;
         var anchor = editingCell();
-        int oldX = anchor == null ? 0 : x(anchor), oldY = anchor == null ? 0 : y(anchor);
+        var old = anchor == null ? null : positions.get(anchor.id);
         boolean first = cells.isEmpty();
         String focus = first ? "" : navigation.get(focusedCell).id();
         if (changed) {
@@ -103,12 +131,11 @@ final class PlanGraphWidget extends AbstractWidget {
             collapsed.removeIf(id -> !byId.containsKey(id) || byId.get(id).children.isEmpty());
         }
         layout(focus);
-        if (first) center();
+        if (first) viewport.reset();
         else if (anchor != null) {
             var next = editingCell();
             if (next != null) {
-                panX += oldX - x(next);
-                panY += oldY - y(next);
+                anchor(old, positions.get(next.id));
                 focus(next.id);
             }
         }
@@ -126,7 +153,7 @@ final class PlanGraphWidget extends AbstractWidget {
     }
 
     private void layout(String focus) {
-        var result = PlanGraphLayout.arrange(byId, collapsed, Minecraft.getInstance().font::width);
+        result = PlanGraphLayout.arrange(byId, collapsed, Minecraft.getInstance().font::width);
         cells = result.cells();
         connections = result.connections();
         labels = result.labels();
@@ -137,12 +164,15 @@ final class PlanGraphWidget extends AbstractWidget {
         for (var cell : cells) {
             navigation.add(positions.get(cell.id));
             var step = positions.get(cell.stepId());
-            if (step != null && step.size() == Node.STATION) navigation.add(step);
+            if (step != null && step.kind() == Node.Kind.STATION) navigation.add(step);
         }
-        visibleLabels = List.of();
-        measure();
+        var target = cells.stream().filter(Cell::root).map(c -> positions.get(c.id))
+                .max(java.util.Comparator.comparingInt(Node::x)).orElse(cells.isEmpty() ? null : positions.get(cells.getLast().id));
+        viewport.measure(nodes, connections, target);
         layoutFolds = Set.copyOf(collapsed);
         highlighted = "";
+        highlightedStation = null;
+        updateLabels();
         lit = Set.of();
         litLinks.clear();
         upstream.clear();
@@ -154,48 +184,46 @@ final class PlanGraphWidget extends AbstractWidget {
         focus(focus);
     }
 
-    // 连同绕行的线一起居中。大图先展示目标及其输入，窗口和鼠标的位置不参与排版。
-    // Center the occupied region including detours. Large graphs open on the target, independently of the popup and pointer.
-    private void measure() {
-        left = top = Integer.MAX_VALUE;
-        right = bottom = Integer.MIN_VALUE;
-        for (var node : nodes) {
-            left = Math.min(left, node.x()); right = Math.max(right, node.x() + node.size());
-            top = Math.min(top, node.y()); bottom = Math.max(bottom, node.y() + node.size());
-        }
-        for (var link : connections) for (var s : link.segments()) {
-            left = Math.min(left, Math.min(s.x1(), s.x2()));
-            right = Math.max(right, Math.max(s.x1(), s.x2()));
-            top = Math.min(top, Math.min(s.y1(), s.y2()));
-            bottom = Math.max(bottom, Math.max(s.y1(), s.y2()));
-        }
-    }
-
-    private void center() {
-        if (cells.isEmpty()) return;
-        var target = cells.stream().filter(Cell::root).map(c -> positions.get(c.id))
-                .max(java.util.Comparator.comparingInt(Node::x)).orElse(positions.get(cells.getLast().id));
-        int spare = width - (right - left);
-        panX = spare >= 24 ? (spare / 2 + Math.min(width / 9, spare / 3)) - left : width - 16 - Node.ITEM - target.x();
-        panY = bottom - top <= height - 8 ? (height - bottom + top) / 2 - top
-                : (height - Node.ITEM) / 2 - target.y();
+    private void anchor(Node before, Node after) {
+        viewport.move((before.x() - after.x()) * scale(), (before.y() - after.y()) * scale());
     }
 
     void reveal(String path) {
         var cell = editingCell();
-        if (cell == null || !cell.paths.contains(path)) return;
-        panX += Math.clamp(x(cell), getX(), getRight() - Node.ITEM) - x(cell);
-        panY += Math.clamp(y(cell), getY(), getBottom() - Node.ITEM) - y(cell);
+        if (cell != null && cell.paths.contains(path)) viewport.reveal(positions.get(cell.id));
+    }
+
+    void stationHover(@Nullable WorkstationCapability station) { hoveredStation = station; }
+    void covered(boolean covered) { this.covered = covered; }
+    Set<String> highlightedNodes() { return lit; }
+
+    void showAmounts(boolean held) {
+        if (held == allAmounts) return;
+        allAmounts = held;
+        updateLabels();
+    }
+
+    private void updateLabels() {
+        var direct = directLabels(highlighted);
+        visibleLabels = allAmounts && result != null ? result.allLabels(direct) : direct;
     }
 
     // 分别逆向和正向走，不在消费者处折回其他原料。工作站只取紧邻的两侧。
     // Walk each direction separately so a consumer never lights its other inputs. A station stops at its neighbors.
     Set<String> highlight(String id) {
-        if (highlighted.equals(id)) return lit;
+        if (highlighted.equals(id) && highlightedStation == hoveredStation) return lit;
         highlighted = id;
-        visibleLabels = directLabels(id);
+        highlightedStation = hoveredStation;
+        updateLabels();
         litLinks.clear();
+        if (highlightedStation != null) {
+            var matches = new HashSet<String>();
+            for (var step : navigation)
+                if (step.kind() == Node.Kind.STATION && owner(step).station == highlightedStation) matches.add(step.id());
+            return lit = Set.copyOf(matches);
+        }
         if (id.isEmpty()) return lit = Set.of();
+        boolean station = positions.containsKey(id) && positions.get(id).kind() == Node.Kind.STATION;
         var result = new HashSet<String>();
         for (var edges : List.of(upstream, downstream)) {
             var queue = new ArrayDeque<String>();
@@ -204,7 +232,7 @@ final class PlanGraphWidget extends AbstractWidget {
                 for (var link : edges.getOrDefault(queue.removeFirst(), List.of())) {
                     litLinks.add(link);
                     String next = edges == upstream ? link.source() : link.target();
-                    if (result.add(next) && !id.startsWith("@")) queue.addLast(next);
+                    if (result.add(next) && !station) queue.addLast(next);
                 }
             }
         }
@@ -230,14 +258,14 @@ final class PlanGraphWidget extends AbstractWidget {
     @Nullable
     private Node hit(double mx, double my) {
         if (!isMouseOver(mx, my)) return null;
-        double localX = mx - getX() - panX, localY = my - getY() - panY;
-        for (var node : nodes) if (node.size() != Node.JUNCTION && localX >= node.x() && localX < node.x() + node.size()
+        double localX = worldX(mx), localY = worldY(my);
+        for (var node : nodes) if (node.kind() != Node.Kind.JUNCTION && localX >= node.x() && localX < node.x() + node.size()
                 && localY >= node.y() && localY < node.y() + node.size()) return node;
         return null;
     }
 
     private Cell owner(Node node) {
-        return byId.get(node.size() == Node.STATION ? node.id().substring(1) : node.id());
+        return byId.get(node.kind() == Node.Kind.STATION ? node.id().substring(1) : node.id());
     }
 
     @Override protected void renderWidget(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
@@ -249,30 +277,38 @@ final class PlanGraphWidget extends AbstractWidget {
             g.blit(stone, x, y, 0, 0, 16, 16, 16, 16);
         // 键盘会移动画布，让其他节点经过静止的指针。原版的键盘标记在移动鼠标时不会自动清除。
         // Keyboard panning moves nodes under a stationary cursor. Vanilla retains its keyboard flag on pointer motion.
-        if (mouseX != lastMouseX || mouseY != lastMouseY) navigating = false;
-        lastMouseX = mouseX;
-        lastMouseY = mouseY;
+        if (!covered) {
+            if (mouseX != lastMouseX || mouseY != lastMouseY) navigating = false;
+            lastMouseX = mouseX;
+            lastMouseY = mouseY;
+        }
         var edited = editingCell();
-        var focus = navigating && isFocused() && !navigation.isEmpty() && edited == null ? navigation.get(focusedCell) : null;
-        var hovered = focus == null ? hit(mouseX, mouseY) : null;
-        highlight(hovered != null ? hovered.id() : edited != null ? edited.id : focus != null ? focus.id() : "");
+        var focus = hoveredStation == null && navigating && isFocused() && !navigation.isEmpty() && edited == null ? navigation.get(focusedCell) : null;
+        var hovered = focus == null && !covered ? hit(mouseX, mouseY) : null;
+        highlight(hoveredStation != null ? "" : hovered != null ? hovered.id() : edited != null ? edited.id : focus != null ? focus.id() : "");
+        // 裁剪和提示用屏幕像素。连线、数字、图标共享同一次变换。
+        // Clip and tooltips stay in screen pixels. Wires, labels and items share one transform.
+        g.pose().pushPose();
+        g.pose().translate(viewport.screenX(0), viewport.screenY(0), 0);
+        g.pose().scale((float) scale(), (float) scale(), 1);
         // 所有描边先画完，再画线芯。共用主干上明亮的分支应覆盖暗线。
         // Draw outlines before cores. The highlighted branch wins on shared trunks.
         drawConnections(g, true, false);
         if (!lit.isEmpty()) drawConnections(g, false, true);
         drawConnections(g, false, false);
         for (var label : visibleLabels) {
-            g.drawString(font, Integer.toString(label.count()), getX() + panX + label.x(), getY() + panY + label.y(),
+            g.drawString(font, Integer.toString(label.count()), label.x(), label.y(),
                     0xffffffff, true);
         }
         for (var node : nodes) {
-            int x = getX() + node.x() + panX, y = getY() + node.y() + panY;
-            if (node.size() == Node.JUNCTION || x + node.size() < getX() || x >= getRight()
-                    || y + node.size() < getY() || y >= getBottom()) continue;
+            if (node.kind() == Node.Kind.JUNCTION || !viewport.visible(node)) continue;
+            int x = node.x(), y = node.y();
             var c = owner(node);
             if (focus == node) g.renderOutline(x - 1, y - 1, node.size() + 2, node.size() + 2, 0xFFFFFFFF);
             boolean dim = !lit.isEmpty() && !lit.contains(node.id());
-            if (node.size() == Node.STATION) {
+            if (node.kind() == Node.Kind.STATION) {
+                if (hoveredStation != null && lit.contains(node.id()))
+                    g.renderOutline(x - 1, y - 1, node.size() + 2, node.size() + 2, 0xffffdc73);
                 WorkstationIcon.forStation(c.station).draw(g, x, y, dim, 0x75787878);
                 continue;
             }
@@ -296,9 +332,10 @@ final class PlanGraphWidget extends AbstractWidget {
             if (collapsed.contains(c.id)) g.drawString(font, "+", x - 7, y + 6, 0xFFFFFFFF, false);
             g.pose().popPose();
         }
+        g.pose().popPose();
         g.disableScissor();
         var active = hovered != null ? hovered : focus;
-        if (active != null) renderHint(g, active);
+        if (active != null && !covered) renderHint(g, active);
     }
 
     // 短链先用图外的留白。大图两侧优先避开标数的分支，保留已有的画布位置。
@@ -306,26 +343,27 @@ final class PlanGraphWidget extends AbstractWidget {
     private void renderHint(GuiGraphics g, Node node) {
         var font = Minecraft.getInstance().font;
         var cell = owner(node);
-        var hint = node.size() == Node.STATION ? stepTooltip(cell) : tooltip(cell);
+        var hint = node.kind() == Node.Kind.STATION ? stepTooltip(cell) : tooltip(cell);
         var lines = hint.stream().flatMap(c -> font.split(c, Math.max(20, g.guiWidth() - 16)).stream()).toList();
-        boolean incoming = node.size() == Node.STATION || cell.root();
+        boolean incoming = node.kind() == Node.Kind.STATION || cell.root();
+        int size = (int) Math.ceil(node.size() * scale());
         g.renderTooltip(font, lines, (w, h, x, y, tw, th) -> {
-            int tx = x + (node.size() - tw) / 2;
-            int below = getY() + panY + bottom + 8;
-            int above = getY() + panY + top - th - 9;
+            int tx = x + (size - tw) / 2;
+            int below = viewport.graphBottom() + 8;
+            int above = viewport.graphTop() - th - 9;
             for (var label : visibleLabels) {
-                below = Math.max(below, getY() + panY + label.y() + 18);
-                above = Math.min(above, getY() + panY + label.y() - th - 9);
+                below = Math.max(below, (int) Math.ceil(viewport.screenY(label.y() + 10)) + 8);
+                above = Math.min(above, (int) Math.floor(viewport.screenY(label.y())) - th - 9);
             }
             int ty;
             if (below + th + 5 <= getBottom()) ty = below;
             else if (above >= getY() + 5) ty = above;
             else {
-                int side = incoming ? x + node.size() + 9 : x - tw - 9;
+                int side = incoming ? x + size + 9 : x - tw - 9;
                 if (side >= 6 && side + tw <= w - 6) {
                     tx = side;
-                    ty = y + (node.size() - th) / 2;
-                } else ty = y + node.size() + th + 16 <= h ? y + node.size() + 10 : y - th - 14;
+                    ty = y + (size - th) / 2;
+                } else ty = y + size + th + 16 <= h ? y + size + 10 : y - th - 14;
             }
             return new org.joml.Vector2i(Math.max(6, Math.min(tx, w - tw - 6)), Math.max(6, Math.min(ty, h - th - 6)));
         }, x(node.id()), y(node.id()));
@@ -334,12 +372,11 @@ final class PlanGraphWidget extends AbstractWidget {
     private void drawConnections(GuiGraphics g, boolean outline, boolean dim) {
         int pad = outline ? 1 : 0;
         int color = outline ? 0xff000000 : dim ? 0xff929292 : 0xffffffff;
-        int x = getX() + panX, y = getY() + panY;
         for (var link : connections) {
             boolean muted = !lit(link);
             if (!outline && muted != dim) continue;
-            for (var s : link.strokes()) g.fill(x + Math.min(s.x1(), s.x2()) - pad, y + Math.min(s.y1(), s.y2()) - pad,
-                    x + Math.max(s.x1(), s.x2()) + pad + 1, y + Math.max(s.y1(), s.y2()) + pad + 1, color);
+            for (var s : link.strokes()) g.fill(Math.min(s.x1(), s.x2()) - pad, Math.min(s.y1(), s.y2()) - pad,
+                    Math.max(s.x1(), s.x2()) + pad + 1, Math.max(s.y1(), s.y2()) + pad + 1, color);
         }
     }
 
@@ -371,28 +408,21 @@ final class PlanGraphWidget extends AbstractWidget {
 
     private void fold(Cell cell) {
         if (cell.children.isEmpty()) return;
-        int beforeX = x(cell), beforeY = y(cell);
+        var before = positions.get(cell.id);
         if (!collapsed.remove(cell.id)) collapsed.add(cell.id);
         layout(cell.id);
-        panX += beforeX - x(cell);
-        panY += beforeY - y(cell);
+        anchor(before, positions.get(cell.id));
     }
 
     @Override protected void onDrag(double mouseX, double mouseY, double dx, double dy) {
-        move((int) dx, (int) dy);
-    }
-
-    private void move(int dx, int dy) {
-        if (cells.isEmpty()) return;
-        panX = Math.clamp((long) panX + dx, Node.ITEM - right, width - Node.ITEM - left);
-        panY = Math.clamp((long) panY + dy, Node.ITEM - bottom, height - Node.ITEM - top);
+        viewport.move(dx, dy);
     }
 
     @Override public boolean mouseScrolled(double x, double y, double horizontal, double vertical) {
         if (!isMouseOver(x, y)) return false;
         navigating = false;
-        if (net.minecraft.client.gui.screens.Screen.hasShiftDown()) move((int) (vertical * 24), 0);
-        else move(0, (int) (vertical * 24));
+        if (net.minecraft.client.gui.screens.Screen.hasShiftDown()) viewport.move(vertical * 24, 0);
+        else viewport.move(0, vertical * 24);
         return true;
     }
 
@@ -407,11 +437,10 @@ final class PlanGraphWidget extends AbstractWidget {
         if (key == 264 || key == 265) {
             focusedCell = Math.floorMod(focusedCell + (key == 264 ? 1 : -1), navigation.size());
             var node = navigation.get(focusedCell);
-            panX = (width - node.size()) / 2 - node.x();
-            panY = (height - node.size()) / 2 - node.y();
+            viewport.center(node);
             return true;
         }
-        if (key == 262 || key == 263) { move(key == 262 ? -24 : 24, 0); return true; }
+        if (key == 262 || key == 263) { viewport.move(key == 262 ? -24 : 24, 0); return true; }
         if (key == 257 || key == 335) { choose(owner(navigation.get(focusedCell))); return true; }
         if (key == 32) { fold(owner(navigation.get(focusedCell))); return true; }
         return false;

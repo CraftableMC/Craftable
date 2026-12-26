@@ -1,15 +1,15 @@
 package org.craftablemc.craftable.client;
 
 import java.util.List;
+import javax.annotation.Nullable;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.item.ItemStack;
 
 /** 画布边缘的一行环境图标。这里只管有序的展示项，权限和工作站识别由外部负责。
  * A single strip of ordered icons at the canvas edge. The caller owns discovery and authorization. */
 final class WorkstationStrip {
     private static final int TOP = 14, STEP = 20, ICON = 16, INSET = 6;
-    private List<ItemStack> items = List.of();
+    private List<WorkstationIcon> items = List.of();
     private int left, right, first, visible;
 
     void resize(int left, int right) {
@@ -18,7 +18,7 @@ final class WorkstationStrip {
         fit();
     }
 
-    void show(List<ItemStack> items) {
+    void show(List<WorkstationIcon> items) {
         this.items = List.copyOf(items);
         fit();
     }
@@ -57,10 +57,11 @@ final class WorkstationStrip {
         return 0;
     }
 
-    ItemStack iconAt(double x, double y) {
-        if (!over(x, y) || x < iconStart()) return ItemStack.EMPTY;
+    @Nullable
+    WorkstationIcon iconAt(double x, double y) {
+        if (!over(x, y) || x < iconStart()) return null;
         int i = (int) ((x - iconStart()) / STEP);
-        return i < visible ? items.get(first + i) : ItemStack.EMPTY;
+        return i < visible ? items.get(first + i) : null;
     }
 
     void click(double x, double y) { move(arrowAt(x, y)); }
@@ -74,7 +75,7 @@ final class WorkstationStrip {
         // Item rendering adds 150. Keep both the icons and arrows above graph shading but below tooltips.
         g.pose().translate(0, 0, 130);
         for (int i = 0; i < visible; i++)
-            g.renderItem(items.get(first + i), left + INSET + i * STEP, TOP + 2);
+            items.get(first + i).draw(g, left + INSET + i * STEP, TOP + 2);
         if (overflow()) {
             g.pose().translate(0, 0, 150);
             int hover = arrowAt(mx, my);
