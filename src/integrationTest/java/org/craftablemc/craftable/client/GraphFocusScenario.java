@@ -9,7 +9,6 @@ import static org.craftablemc.craftable.client.GraphStationScenario.plan;
 import static org.craftablemc.craftable.client.PlanningClientFixture.field;
 import static org.craftablemc.craftable.client.PlanningClientFixture.require;
 
-import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -29,10 +28,10 @@ import org.craftablemc.craftable.recipe.PlanningInput;
 /** 分开验证分配、可用位置和实际绘制。共用带清单的离屏详情，不替换在线审阅。
  * Test allocations, available positions and rendered amounts separately in the isolated review with its live summary. */
 final class GraphFocusScenario {
-    static void verify(Minecraft mc, PlanningInput input, Field projection) throws Exception {
+    static void verify(Minecraft mc, PlanningInput input) throws Exception {
         var screen = GraphSummaryScenario.review(mc, id("oak_fence"));
         var fence = plan(input, CraftRequest.one(id("oak_fence")), CREATED, new ItemStack(Items.OAK_LOG, 2));
-        var graph = show(mc, screen, projection, fence);
+        var graph = show(mc, screen, fence);
         var boards = item(graph, Items.OAK_PLANKS);
         var sticks = item(graph, Items.STICK);
         var target = item(graph, Items.OAK_FENCE);
@@ -87,16 +86,16 @@ final class GraphFocusScenario {
         var mixed = plan(input, CraftRequest.one(id("crimson_fence")), CREATED,
                 new ItemStack(Items.CRIMSON_PLANKS, 4), new ItemStack(Items.OAK_LOG));
         screen = GraphSummaryScenario.review(mc, id("crimson_fence"));
-        graph = show(mc, screen, projection, mixed);
+        graph = show(mc, screen, mixed);
         boards = item(graph, Items.OAK_PLANKS);
         sticks = item(graph, Items.STICK);
         capture(mc, screen, graph, "crimson", boards.id, Map.of(edge(boards.id, sticks.id), 2));
-        verifyGold(mc, input, GraphSummaryScenario.review(mc, id("golden_chestplate")), projection);
-        GraphViewportScenario.verify(mc, fence, projection);
+        verifyGold(mc, input, GraphSummaryScenario.review(mc, id("golden_chestplate")));
+        GraphViewportScenario.verify(mc, fence);
         System.out.println("GRAPH_FOCUS PASS idle, boards, station, root, keyboard, edit, fold, crimson, gold estimate/stock/live");
     }
 
-    private static void verifyGold(Minecraft mc, PlanningInput input, CraftingPlanOverlay screen, Field projection)
+    private static void verifyGold(Minecraft mc, PlanningInput input, CraftingPlanOverlay screen)
             throws Exception {
         var recipe = input.producing(Ingredient.of(Items.GOLD_INGOT)).stream()
                 .filter(e -> e.requirements().getFirst().ingredient().test(new ItemStack(Items.GOLD_BLOCK)))
@@ -107,7 +106,7 @@ final class GraphFocusScenario {
         var request = new CraftRequest(target, 1, false, false, CraftRequest.PartialPolicy.EXPLICIT_SAFE, pins);
         var blocked = SearchResult.blocked(MISSING_INGREDIENTS);
         var missing = PlanView.from(input, request, blocked, List.of(), List.of());
-        var graph = show(mc, screen, projection, missing);
+        var graph = show(mc, screen, missing);
         var gold = item(graph, Items.GOLD_INGOT);
         var chest = item(graph, Items.GOLDEN_CHESTPLATE);
         int x = graph.x(gold), y = graph.y(gold);
@@ -122,7 +121,7 @@ final class GraphFocusScenario {
                         && !hint.contains(text("extra_count", 1).getString()), "An estimate promised leftover gold: " + hint);
         capture(mc, screen, graph, "gold-table", chest.stepId(), inputLabels);
         var full = plan(input, request, CREATED, new ItemStack(Items.GOLD_BLOCK));
-        graph = show(mc, screen, projection, full);
+        graph = show(mc, screen, full);
         gold = item(graph, Items.GOLD_INGOT);
         require(gold.estimated.isEmpty() && gold.icon().getCount() == 9 && count(full.surplus(), Items.GOLD_INGOT) == 1
                 && graph.x(gold) == x && graph.y(gold) == y, "Supplying the block moved the batch or lost the real surplus");
@@ -165,9 +164,9 @@ final class GraphFocusScenario {
         require(item(graph, Items.GOLD_INGOT).icon().getCount() == 9, "Previous forecast survived a recipe change");
     }
 
-    private static PlanGraphWidget show(Minecraft mc, CraftingPlanOverlay screen, Field projection, PlanView view)
+    private static PlanGraphWidget show(Minecraft mc, CraftingPlanOverlay screen, PlanView view)
             throws Exception {
-        projection.set(screen, view);
+        GraphSummaryScenario.project(screen, view);
         screen.init(mc, mc.screen.width, mc.screen.height);
         return (PlanGraphWidget) field(screen, "graph");
     }

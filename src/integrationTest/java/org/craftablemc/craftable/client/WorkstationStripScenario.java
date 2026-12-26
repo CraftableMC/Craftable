@@ -115,9 +115,7 @@ final class WorkstationStripScenario {
         var request = new CraftRequest(target.id(), 1, false, false, CraftRequest.PartialPolicy.EXPLICIT_SAFE, pins);
         var view = plan(input, request, CREATED, ores.get(0), ores.get(1), ores.get(2), new ItemStack(Items.COAL, 2));
         var screen = GraphSummaryScenario.review(mc, target.id());
-        var projection = CraftingPlanOverlay.class.getDeclaredField("displayedView");
-        projection.setAccessible(true);
-        projection.set(screen, view);
+        GraphSummaryScenario.project(screen, view);
         screen.init(mc, mc.screen.width, mc.screen.height);
         return screen;
     }
@@ -163,10 +161,13 @@ final class WorkstationStripScenario {
             graph.keyPressed(264, 0, 0);
             GraphSummaryScenario.capture(mc, screen, "graph-workstations-focus", -1, -1);
             var focus = Set.copyOf(graph.highlightedNodes());
+            var amounts = graph.visibleLabels();
+            GraphSummaryScenario.capture(mc, screen, "graph-workstations-approach", 35, 47);
             GraphSummaryScenario.capture(mc, screen, "graph-workstations-override", 40, 24);
             expectSteps(graph, FURNACE);
-            GraphSummaryScenario.capture(mc, screen, "graph-workstations-resume", -1, -1);
-            require(!focus.isEmpty() && graph.highlightedNodes().equals(focus), "Station hover lost keyboard focus");
+            GraphSummaryScenario.capture(mc, screen, "graph-workstations-resume", 48, 41);
+            require(!focus.isEmpty() && graph.highlightedNodes().equals(focus) && graph.visibleLabels().equals(amounts),
+                    "Moving across the blank canvas to and from the station strip lost keyboard focus");
         } finally {
             graph.setFocused(false);
             mc.setLastInputType(last);

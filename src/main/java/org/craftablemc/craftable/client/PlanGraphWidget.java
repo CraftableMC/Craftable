@@ -139,6 +139,9 @@ final class PlanGraphWidget extends AbstractWidget {
                 focus(next.id);
             }
         }
+        // 更短的路线可能已没有原来的编辑对象。等锚点移动结束后，再用新图的边界约束旧视野。
+        // A shorter route may have lost the edit target. Clamp the old camera only after applying any anchor delta.
+        viewport.move(0, 0);
     }
 
     @Nullable
@@ -277,14 +280,17 @@ final class PlanGraphWidget extends AbstractWidget {
             g.blit(stone, x, y, 0, 0, 16, 16, 16, 16);
         // 键盘会移动画布，让其他节点经过静止的指针。原版的键盘标记在移动鼠标时不会自动清除。
         // Keyboard panning moves nodes under a stationary cursor. Vanilla retains its keyboard flag on pointer motion.
+        // 路过空白处去查看工作站时保留键盘焦点。移动到另一节点才交回鼠标。
+        // Preserve keyboard focus across empty space on the way to the strip. A pointed node takes over on motion.
+        var pointed = covered ? null : hit(mouseX, mouseY);
         if (!covered) {
-            if (mouseX != lastMouseX || mouseY != lastMouseY) navigating = false;
+            if (pointed != null && (mouseX != lastMouseX || mouseY != lastMouseY)) navigating = false;
             lastMouseX = mouseX;
             lastMouseY = mouseY;
         }
         var edited = editingCell();
         var focus = hoveredStation == null && navigating && isFocused() && !navigation.isEmpty() && edited == null ? navigation.get(focusedCell) : null;
-        var hovered = focus == null && !covered ? hit(mouseX, mouseY) : null;
+        var hovered = focus == null ? pointed : null;
         highlight(hoveredStation != null ? "" : hovered != null ? hovered.id() : edited != null ? edited.id : focus != null ? focus.id() : "");
         // 裁剪和提示用屏幕像素。连线、数字、图标共享同一次变换。
         // Clip and tooltips stay in screen pixels. Wires, labels and items share one transform.

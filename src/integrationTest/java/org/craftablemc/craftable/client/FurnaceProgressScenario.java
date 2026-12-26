@@ -46,8 +46,10 @@ import org.craftablemc.craftable.api.CraftingStatus;
 import org.craftablemc.craftable.config.ConfigSettings;
 import org.craftablemc.craftable.config.CraftableServerConfig;
 import org.craftablemc.craftable.execution.CraftingService;
+import org.craftablemc.craftable.network.CraftingDetailPayloads;
 import org.craftablemc.craftable.network.FurnaceProgressPayload;
 import org.craftablemc.craftable.planner.CraftRequest;
+import org.craftablemc.craftable.planner.PlanView;
 import org.craftablemc.craftable.workstation.WorkstationCapability;
 import org.lwjgl.glfw.GLFW;
 
@@ -58,7 +60,8 @@ final class FurnaceProgressScenario {
         PROBE_CHOICES, FIRST_CHOICES, OFFSCREEN, NUGGET_HINT, EMPTY_SLOT, LAST_CHOICES, COVERED_ROOT, COVERED_SLOT,
         COMPACT_RECOVERY, COMPACT_CHOICES, FILTER_CHOICES, FURNACE_CHOICES,
         KEYBOARD_HINT, FUEL_HINT, COMPRESSED_CHOICES, MIXED_DIAGRAMS, BYPRODUCT_HINT, NO_FUEL, MISSING_HINT, OCCUPIED, AVAILABLE_AGAIN, ADD_STATIONS,
-        REOPEN_CHOICES, REMOVE_STATIONS, BACK_TO_GRAPH, STONE_ROOT, STONE_CHOICES, STONE_TAB, RELOAD_ROOT, RELOAD_CHOICES, RELOADED,
+        REOPEN_CHOICES, REMOVE_STATIONS, BACK_TO_GRAPH, STONE_ROOT, STONE_CHOICES, STONE_TAB, STONE_REFRESH, STONE_SUPPLIED,
+        RELOAD_ROOT, RELOAD_CHOICES, CHANGE_ORE, RELOADED,
         REQUEST, RUNNING, CLOSED, REOPEN, AMBIENT, WORKTABLE, DELIVERY, CAMPFIRE_OPEN, CAMPFIRE_BROWSE, CAMPFIRE_DELIVERY, DONE }
     private static final BlockPos TABLE = new BlockPos(2, -60, 0), CHEST = new BlockPos(1, -60, 1), FURNACE = new BlockPos(3, -60, 1);
     private static final BlockPos BLAST_FURNACE = FURNACE.east(), SMOKER = FURNACE.south(), CAMPFIRE = FURNACE.east().south();
@@ -70,7 +73,8 @@ final class FurnaceProgressScenario {
     private Screen renderedScreen;
     private boolean queueObserved, deliveryObserved;
     private int savedScale = -1;
-    private long fuelScope;
+    private long fuelScope, stoneScope;
+    private ResourceLocation stoneRecipe, oreRecipe;
     private CraftRequest originalRequest;
     private List<ResourceLocation> ironRoutes;
     private int probeCount, anchorPage, draggedX;
@@ -469,7 +473,7 @@ final class FurnaceProgressScenario {
                                 && mc.player.getInventory().countItem(Items.IRON_INGOT) == 0,
                         "Browsing or filtering pinned, consumed or submitted a recipe");
                 fuelScope = ClientBrowsePlanner.scopeVersion();
-                setCoal(mc, false);
+                setInventoryItem(mc, 1, ItemStack.EMPTY);
                 ClientBrowsePlanner.requestRefresh();
                 require(ClientBrowsePlanner.stationStatus(WorkstationCapability.FURNACE) == StationStatus.UNKNOWN,
                         "A stale snapshot provided station authority");
@@ -482,15 +486,12 @@ final class FurnaceProgressScenario {
                 if (!ClientBrowsePlanner.ready() || ClientBrowsePlanner.scopeVersion() == fuelScope
                         || mc.player.getInventory().countItem(Items.COAL) != 0) return false;
                 var overlay = activeOverlay();
-                var draft = (CraftingService.Draft) read(CraftingPlanOverlay.class, overlay, "draft");
-                if (draft == null || read(CraftingPlanOverlay.class, overlay, "resourceScope").equals(fuelScope)) return false;
-                require(draft.view().code() == CraftingResultCode.MISSING_FUEL,
-                        "Unfueled smelting had the wrong chain verdict: " + draft.view().code());
+                if (currentPlan(overlay, SMELT, CraftingResultCode.MISSING_FUEL) == null) return false;
                 checkFurnaceVisible(overlay, StationStatus.AVAILABLE);
                 checkSmeltingTime(overlay.choicePage(), false);
                 var page = overlay.choicePage();
                 int index = RecipeChoiceChecks.ids(page).indexOf(SMELT);
-                if (page.result(page.cards().get(index)).chain() != CraftingResultCode.MISSING_FUEL) return false;
+                if (!candidateReady(page, index, CraftingResultCode.MISSING_FUEL)) return false;
                 RecipeChoiceChecks.reveal(page, index);
                 var diagram = page.diagramBounds(index);
                 RecipeChoiceChecks.point(diagram.left() + 103, diagram.top() + 28);
@@ -512,15 +513,14 @@ final class FurnaceProgressScenario {
                 if (read(CraftingPlanOverlay.class, overlay, "draft") == null) return false;
                 checkFurnaceVisible(overlay, StationStatus.UNAVAILABLE);
                 setFurnaceInput(mc, ItemStack.EMPTY);
-                setCoal(mc, true);
+                setInventoryItem(mc, 1, new ItemStack(Items.COAL));
                 ClientBrowsePlanner.requestRefresh();
                 next(Phase.AVAILABLE_AGAIN);
             }
             case AVAILABLE_AGAIN -> {
                 if (ClientBrowsePlanner.stationStatus(WorkstationCapability.FURNACE) != StationStatus.AVAILABLE) return false;
                 var overlay = activeOverlay();
-                var draft = (CraftingService.Draft) read(CraftingPlanOverlay.class, overlay, "draft");
-                if (draft == null || draft.view().code() != CraftingResultCode.CREATED) return false;
+                if (currentPlan(overlay, SMELT, CraftingResultCode.CREATED) == null) return false;
                 checkFurnaceVisible(overlay, StationStatus.AVAILABLE);
                 var escape = new ScreenEvent.KeyPressed.Pre(mc.screen, org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE, 0, 0);
                 NeoForge.EVENT_BUS.post(escape);
@@ -591,28 +591,28 @@ final class FurnaceProgressScenario {
                 require(escape.isCanceled() && !CraftingPlanOverlay.active(), "Furnace detail did not close back to its original parent");
                 var book = RecipeBookProjection.component(mc.screen);
                 if (!book.isVisible()) book.toggleVisibility();
-                var stone = mc.level.getRecipeManager().getAllRecipesFor(RecipeType.SMELTING).stream()
-                        .filter(r -> r.value().getResultItem(mc.level.registryAccess()).is(Items.STONE)).findFirst().orElseThrow();
-                CraftingPlanOverlay.open(mc.screen, stone.id(), false);
+                stoneRecipe = mc.level.getRecipeManager().getAllRecipesFor(RecipeType.SMELTING).stream()
+                        .filter(r -> r.value().getResultItem(mc.level.registryAccess()).is(Items.STONE)
+                                && r.value().getIngredients().getFirst().test(new ItemStack(Items.COBBLESTONE)))
+                        .findFirst().orElseThrow().id();
+                CraftingPlanOverlay.open(mc.screen, stoneRecipe, false);
                 next(Phase.STONE_ROOT);
             }
             case STONE_ROOT -> {
                 var overlay = activeOverlay();
-                if (frames < 2 || read(CraftingPlanOverlay.class, overlay, "displayedView") == null) return false;
+                if (frames < 2 || !stoneMissing(overlay)) return false;
                 RecipeChoiceChecks.press(RecipeChoiceChecks.root(overlay));
                 next(Phase.STONE_CHOICES);
             }
             case STONE_CHOICES -> {
                 var overlay = activeOverlay();
                 var page = overlay.choicePage();
-                if (page.cards().isEmpty() || page.result(page.cards().getFirst()).chain() == null) return false;
-                var rows = (List<?>) read(CraftingPlanOverlay.class, overlay, "rows");
-                var missing = CraftingPlanOverlay.text("missing", 1, Items.COBBLESTONE.getDescription()).getString();
-                require(rows.stream().map(Component.class::cast).map(Component::getString).anyMatch(missing::equals),
-                        "Stone should count the missing cobblestone once: " + rows);
-                require(!page.currentOnly() && page.cards().size() == 1 && page.pageCount() == 1
+                if (!stoneMissing(overlay)) return false;
+                require(!page.currentOnly() && RecipeChoiceChecks.ids(page).equals(List.of(stoneRecipe)) && page.pageCount() == 1
                                 && page.viewport().height() < page.cardBounds(0).height() * 2,
                         "Stone inherited the last session's filter or has unused rows");
+                if (!candidateReady(page, 0, CraftingResultCode.MISSING_INGREDIENTS)) return false;
+                Craftable.LOGGER.warn("FURNACE_DETAILS missing=1xCOBBLESTONE {}", waitingFor());
                 RecipeChoiceChecks.layout(overlay);
                 var tab = page.tabBounds(null);
                 RecipeChoiceChecks.point(tab.left() + 12, tab.top() + 14);
@@ -624,20 +624,64 @@ final class FurnaceProgressScenario {
                 RecipeChoiceChecks.point(1, 1);
                 PlanningClientFixture.key(GLFW.GLFW_KEY_ESCAPE, 0);
                 require(!activeOverlay().choicePage().visible, "First Esc closed the graph or kept the popup open");
+                next(Phase.STONE_REFRESH);
+            }
+            case STONE_REFRESH -> {
+                var overlay = activeOverlay();
+                if (!stoneMissing(overlay)) return false;
+                var refresh = (AbstractWidget) read(CraftingPlanOverlay.class, overlay, "refresh");
+                if (!refresh.active) return false;
+                stoneScope = ClientBrowsePlanner.scopeVersion();
+                setInventoryItem(mc, 2, new ItemStack(Items.COBBLESTONE));
+                RecipeChoiceChecks.press(refresh.getRectangle());
+                require(!ClientBrowsePlanner.ready() && read(CraftingPlanOverlay.class, overlay, "draft") == null,
+                        "Manual refresh retained old authority or the old draft");
+                next(Phase.STONE_SUPPLIED);
+            }
+            case STONE_SUPPLIED -> {
+                if (ClientBrowsePlanner.scopeVersion() == stoneScope || mc.player.getInventory().countItem(Items.COBBLESTONE) != 1)
+                    return false;
+                var overlay = activeOverlay();
+                var view = currentPlan(overlay, stoneRecipe, CraftingResultCode.CREATED);
+                if (view == null) return false;
+                require(view.missing().isEmpty() && view.consumed().stream().filter(s -> s.is(Items.COBBLESTONE))
+                                .mapToInt(ItemStack::getCount).sum() == 1 && !rows(overlay).contains(stoneShortfall())
+                                && progress == null && mc.player.getInventory().countItem(Items.STONE) == 0,
+                        "The new snapshot kept the old shortage, miscounted stone inputs or started work");
+                Craftable.LOGGER.warn("FURNACE_DETAILS supplied=1xCOBBLESTONE previousScope={} {}", stoneScope, waitingFor());
                 PlanningClientFixture.key(GLFW.GLFW_KEY_ESCAPE, 0);
                 require(!CraftingPlanOverlay.active(), "Second Esc failed to close the graph");
+                setInventoryItem(mc, 2, ItemStack.EMPTY);
+                ClientBrowsePlanner.requestRefresh();
                 CraftingPlanOverlay.open(mc.screen, SMELT, false);
                 next(Phase.RELOAD_ROOT);
             }
             case RELOAD_ROOT -> {
                 var overlay = activeOverlay();
-                if (frames < 2 || read(CraftingPlanOverlay.class, overlay, "displayedView") == null) return false;
+                if (frames < 2 || currentPlan(overlay, SMELT, CraftingResultCode.CREATED) == null) return false;
                 RecipeChoiceChecks.press(RecipeChoiceChecks.root(overlay));
                 next(Phase.RELOAD_CHOICES);
             }
             case RELOAD_CHOICES -> {
                 var overlay = activeOverlay();
-                if (frames < 2 || overlay.choicePage().cards().isEmpty()) return false;
+                if (frames < 2 || currentPlan(overlay, SMELT, CraftingResultCode.CREATED) == null) return false;
+                var page = overlay.choicePage();
+                var ore = page.cards().stream().filter(c -> c.station() == WorkstationCapability.FURNACE
+                        && c.pattern().input(0, 0, 0).is(Items.IRON_ORE)).findFirst().orElseThrow();
+                oreRecipe = ore.candidate().recipe();
+                RecipeChoiceChecks.choose(page, oreRecipe);
+                require(page.selected(oreRecipe) && read(CraftingPlanOverlay.class, overlay, "draft") == null,
+                        "Changing ore did not retire the raw iron draft");
+                next(Phase.CHANGE_ORE);
+            }
+            case CHANGE_ORE -> {
+                var overlay = activeOverlay();
+                var view = currentPlan(overlay, oreRecipe, CraftingResultCode.MISSING_INGREDIENTS);
+                if (view == null) return false;
+                require(overlay.choicePage().selected(oreRecipe) && view.missing().stream()
+                                .anyMatch(m -> m.count() == 1 && m.alternatives().stream().anyMatch(s -> s.is(Items.IRON_ORE))),
+                        "The old selection replaced the missing ore route");
+                Craftable.LOGGER.warn("FURNACE_DETAILS reselection {}", waitingFor());
                 // 同一批 ID 也要退役旧选择页。重发原版目录走真实接收路径，不修改服务端配方。
                 // Even identical IDs require a new generation. Resend the vanilla catalog without editing server recipes.
                 recipeGeneration = mc.level.getRecipeManager().getRecipes();
@@ -798,11 +842,11 @@ final class FurnaceProgressScenario {
         originalCompression = null;
     }
 
-    private static void setCoal(Minecraft mc, boolean present) {
+    private static void setInventoryItem(Minecraft mc, int slot, ItemStack stack) {
         var id = mc.player.getUUID();
         mc.getSingleplayerServer().submit(() -> {
             var player = mc.getSingleplayerServer().getPlayerList().getPlayer(id);
-            player.getInventory().setItem(1, present ? new ItemStack(Items.COAL) : ItemStack.EMPTY);
+            player.getInventory().setItem(slot, stack);
             player.containerMenu.broadcastChanges();
         }).join();
     }
@@ -841,6 +885,79 @@ final class FurnaceProgressScenario {
             savedScale = -1;
         }
     }
+    // 旧图可能还在屏幕上，候选也有独立的进度。只等同代草稿，一旦返回终态就检查，超限不能当作缺料或重试。
+    // A stale graph can remain visible while probes advance separately. Wait only for a current draft, never retry a terminal limit.
+    private PlanView currentPlan(CraftingPlanOverlay overlay, ResourceLocation recipe, CraftingResultCode expected)
+            throws ReflectiveOperationException {
+        if (!ClientBrowsePlanner.ready()
+                || !read(CraftingPlanOverlay.class, overlay, "resourceScope").equals(ClientBrowsePlanner.scopeVersion())) return null;
+        var draft = (CraftingService.Draft) read(CraftingPlanOverlay.class, overlay, "draft");
+        if (draft == null) return null;
+        var intent = (CraftRequest) read(CraftingPlanOverlay.class, overlay, "intent");
+        if (!recipe.equals(intent.recipe()) || draft.view().code() != expected
+                || draft.view() != read(CraftingPlanOverlay.class, overlay, "displayedView"))
+            throw new AssertionError("Expected " + recipe + " " + expected + " " + waitingFor());
+        return draft.view();
+    }
+
+    private boolean candidateReady(RecipeChoicePage page, int index, CraftingResultCode expected) {
+        var code = page.result(page.cards().get(index)).chain();
+        if (code == null) return false;
+        if (code != expected) throw new AssertionError("Expected candidate " + expected + " " + waitingFor());
+        return true;
+    }
+
+    private static List<String> rows(CraftingPlanOverlay overlay) throws ReflectiveOperationException {
+        return ((List<?>) read(CraftingPlanOverlay.class, overlay, "rows")).stream()
+                .map(Component.class::cast).map(Component::getString).toList();
+    }
+
+    private static String stoneShortfall() {
+        return CraftingPlanOverlay.text("missing", 1, Items.COBBLESTONE.getDescription()).getString();
+    }
+
+    private boolean stoneMissing(CraftingPlanOverlay overlay) throws ReflectiveOperationException {
+        var view = currentPlan(overlay, stoneRecipe, CraftingResultCode.MISSING_INGREDIENTS);
+        if (view == null) return false;
+        var deficits = view.missing();
+        if (deficits.size() != 1 || deficits.getFirst().count() != 1
+                || deficits.getFirst().alternatives().stream().noneMatch(stack -> stack.is(Items.COBBLESTONE))
+                || rows(overlay).stream().filter(stoneShortfall()::equals).count() != 1)
+            throw new AssertionError("Stone should count the missing cobblestone once: " + waitingFor());
+        return true;
+    }
+
+    // 本场景只查询单次未指定中间路线的结果。按配方 ID 读取生效策略下的条目，未计算不能套用缺料默认值。
+    // All requests here are single, unpinned roots. Use the effective book policy and avoid its missing-item fallback before completion.
+    private static String bookVerdict(ResourceLocation recipe) {
+        return ClientRecipeStatusStore.computed(recipe) ? ClientRecipeStatusStore.reason(recipe).name() : "waiting";
+    }
+
+    String waitingFor() {
+        var detail = phase + " age=" + age + " frames=" + frames + " ready=" + ClientBrowsePlanner.ready()
+                + " scope=" + ClientBrowsePlanner.scopeVersion() + " smelt=" + bookVerdict(SMELT)
+                + " stations=" + renderedWorkstations + " progress=" + FurnaceProgressOverlay.current();
+        try {
+            var grant = (CraftingDetailPayloads.BrowseLease) read(ClientBrowsePlanner.class, null, "grant");
+            detail += " lease=" + (grant == null ? "none" : grant.revision() + "/" + grant.resources() + " expires=" + grant.expires());
+            if (!CraftingPlanOverlay.active()) return detail + " overlay=closed";
+            var overlay = activeOverlay();
+            var intent = (CraftRequest) read(CraftingPlanOverlay.class, overlay, "intent");
+            var view = (PlanView) read(CraftingPlanOverlay.class, overlay, "displayedView");
+            var draft = (CraftingService.Draft) read(CraftingPlanOverlay.class, overlay, "draft");
+            return detail + " recipe=" + intent.recipe() + " scopeAtPreview=" + read(CraftingPlanOverlay.class, overlay, "resourceScope")
+                    + " pending=" + read(CraftingPlanOverlay.class, overlay, "pending")
+                    + " sequence=" + read(CraftingPlanOverlay.class, overlay, "inFlight")
+                    + " generation=" + read(CraftingPlanOverlay.class, overlay, "generation")
+                    + " book=" + bookVerdict(intent.recipe())
+                    + " draft=" + (draft == null ? "waiting" : draft.view().code())
+                    + " graph=" + (view == null ? "none" : view.code() + " missing=" + view.missing())
+                    + " candidates=" + read(CraftingPlanOverlay.class, overlay, "candidateStates") + " rows=" + rows(overlay);
+        } catch (ReflectiveOperationException failure) {
+            return detail + " diagnosticUnavailable=" + failure;
+        }
+    }
+
     private void next(Phase next) { phase = next; age = frames = 0; renderedScreen = null; }
     private boolean rendered(Minecraft mc) {
         var book = RecipeBookProjection.component(mc.screen);

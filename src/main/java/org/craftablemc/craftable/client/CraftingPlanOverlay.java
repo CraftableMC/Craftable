@@ -670,10 +670,13 @@ public final class CraftingPlanOverlay extends Screen {
         costLanguage = Language.getInstance();
         rows.clear();
         wrappedRows.clear();
-        // 缩放时即使正在重算，清单也要与仍显示的物品链来自同一份投影。
-        // Even during a resize with a preview pending, use the same projection as the visible graph.
+        firstCostLine = 0;
+        shortfalls = List.of();
+        costSummary = "";
+        // 超限仍可能带有推测链或未完成的缺口。它们不能证明消耗为零，也不是最终清单。
+        // An exhausted search can still explain a route or carry partial deficits. Neither proves zero cost or a final bill.
         var view = displayedView;
-        if (view == null) return;
+        if (view == null || view.code() == CraftingResultCode.SEARCH_BUDGET_EXCEEDED) return;
         // 只取整单结算。部分准备的交付物属于主产物，丢出的物品已含在余料里。
         // Use the net delivery. Prepared items are primary, and drops are a subset of surplus.
         var consumed = view.consumed();
@@ -693,7 +696,6 @@ public final class CraftingPlanOverlay extends Screen {
         // Wrap only when the view/size changes, not for every offscreen row on
         // every frame. Large ordered plans stay cheap to scroll.
         rows.forEach(row -> wrappedRows.addAll(font.split(row, width - 36)));
-        firstCostLine = 0;
     }
 
     private String summaryLine(List<ItemStack> consumed, List<ItemStack> surplus, boolean drops) {
@@ -716,8 +718,14 @@ public final class CraftingPlanOverlay extends Screen {
         return available < 0 ? "" : font.plainSubstrByWidth(value, available).stripTrailing() + "…";
     }
 
+    // 重算期间可保留链图位置，但不要把旧清单当成新选择的结果。候选探测不撤销当前草稿。
+    // Keep the graph in place while recalculating, without quoting the old bill for a new choice. Probes keep the draft.
+    private boolean hasCurrentCosts() {
+        return draft != null && draft.view() == displayedView && !rows.isEmpty();
+    }
+
     private boolean overSummary(double x, double y) {
-        return displayedView != null && x >= 14 && x < width - 34 && y >= height - 49 && y < height - 36;
+        return hasCurrentCosts() && x >= 14 && x < width - 34 && y >= height - 49 && y < height - 36;
     }
 
     private int costLineLimit() {
@@ -787,15 +795,16 @@ public final class CraftingPlanOverlay extends Screen {
             g.enableScissor(18, 18, width - 18, height - 64);
             int first = Math.max(0, scroll / 12);
             int count = Math.max(1, (height - 82) / 12 + 2);
-            for (int i = first; i < Math.min(wrappedRows.size(), first + count); i++)
+            int end = hasCurrentCosts() ? Math.min(wrappedRows.size(), first + count) : 0;
+            for (int i = first; i < end; i++)
                 g.drawString(font, wrappedRows.get(i), 22, 20 + i * 12 - scroll, 0xFFFFFFFF, false);
             g.disableScissor();
         }
-        if (displayedView != null) {
+        if (hasCurrentCosts()) {
             g.drawString(font, costSummary, 16, height - 47, 0xFF404040, false);
             if (overSummary(mx, my)) renderCostsTooltip(g, mx, my);
         }
-        if (routeChanged) {
+        if (routeChanged && hasCurrentCosts()) {
             g.drawString(font, "!", width - 26, height - 47, 0xFFFFAA00, false);
             if (mx >= width - 32 && mx < width - 12 && my >= height - 49 && my < height - 36)
                 g.renderComponentTooltip(font, List.of(text("mixed_warning")), mx, my);
@@ -805,7 +814,8 @@ public final class CraftingPlanOverlay extends Screen {
         // actual failures visible; absence of a token never looks actionable.
         Component status = notice;
         if (draft == null) {
-            if (pending == Work.CONFIRM || choosing && notice.getString().isEmpty()) status = text("waiting");
+            if (pending == Work.CONFIRM || notice.getString().isEmpty() && (choosing || dirty
+                    || pending == Work.PREVIEW || pending == Work.FALLBACK)) status = text("waiting");
         }
         else if (draft.view().code() == CraftingResultCode.FURNACE_QUEUED)
             status = Component.translatable("message.craftable.create.furnace_queued");

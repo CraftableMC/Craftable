@@ -23,14 +23,18 @@ import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import org.craftablemc.craftable.api.CraftingResultCode;
 import org.craftablemc.craftable.client.recipebook.ClientBrowsePlanner;
 import org.craftablemc.craftable.config.DirectPreparationPolicy;
+import org.craftablemc.craftable.execution.CraftingService;
 import org.craftablemc.craftable.execution.MainInventoryInsertion;
+import org.craftablemc.craftable.network.CraftingDetailPayloads;
 import org.craftablemc.craftable.planner.CraftRequest;
 import org.craftablemc.craftable.planner.CraftSearch;
 import org.craftablemc.craftable.planner.PlanView;
 import org.craftablemc.craftable.planner.ResourceLedger;
 import org.craftablemc.craftable.planner.SearchBudget;
+import org.craftablemc.craftable.planner.SearchResult;
 import org.craftablemc.craftable.recipe.PlanningInput;
 import org.joml.Matrix4f;
 
@@ -49,15 +53,23 @@ final class GraphSummaryScenario {
 
         // 使用独立界面，避免替换真实审阅中的草稿或授权。 / Keep the live draft and its grant untouched.
         var screen = review(mc, request.recipe());
-        var projection = CraftingPlanOverlay.class.getDeclaredField("displayedView");
-        projection.setAccessible(true);
-        projection.set(screen, view);
+        project(screen, view);
         screen.init(mc, mc.screen.width, mc.screen.height);
         String used = count(1, Items.DIAMOND_BLOCK), left = count(4, Items.DIAMOND);
         String summary = line(screen);
         require(summary.contains(used) && summary.contains(left) && !summary.contains(text("overflow").getString()),
                 "Helmet must leave four of the nine unpacked diamonds: " + summary);
         capture(mc, screen, "helmet", false);
+
+        // 等待时保留旧图；超限时即使有解释图也没有最终清单，不能把未知显示成零消耗。
+        // A pending request keeps the old graph. A bounded failure can explain a route but cannot quote zero cost.
+        project(screen, null);
+        require(capture(mc, screen, "pending", true).isEmpty(), "Pending preview still offered the old bill");
+        project(screen, PlanView.from(input, request, SearchResult.blocked(CraftingResultCode.SEARCH_BUDGET_EXCEEDED),
+                List.of(), List.of(block)));
+        screen.init(mc, mc.screen.width, mc.screen.height);
+        require(line(screen).isEmpty() && capture(mc, screen, "limited", true).isEmpty(),
+                "Budget exhaustion was shown as an empty bill");
 
         var slots = new ArrayList<>(Collections.nCopies(36, new ItemStack(Items.STONE, 64)));
         slots.set(0, ItemStack.EMPTY);
@@ -66,7 +78,7 @@ final class GraphSummaryScenario {
         require(delivery.failure() == null && delivery.drops().size() == 1 && delivery.drops().getFirst().getCount() == 2,
                 "Overflow fixture did not fit the helmet and two spare diamonds");
         var overflow = PlanView.from(input, request, result, delivery.drops(), List.of(block));
-        projection.set(screen, overflow);
+        project(screen, overflow);
         screen.init(mc, mc.screen.width, mc.screen.height);
         var tooltip = capture(mc, screen, "overflow", true);
         require(line(screen).contains(text("overflow").getString()) && tooltip.contains(used) && tooltip.contains(left)
@@ -76,7 +88,7 @@ final class GraphSummaryScenario {
         // 仅放大展示清单，不改变真实计划。 / Stress only the review list, without altering any live plan.
         var longList = new ArrayList<ItemStack>();
         for (int i = 1; i <= 24; i++) longList.add(new ItemStack(Items.DIAMOND_BLOCK, i));
-        projection.set(screen, new PlanView(view.code(), view.workbench(), true, 1, view.nodes(), view.operations(),
+        project(screen, new PlanView(view.code(), view.workbench(), true, 1, view.nodes(), view.operations(),
                 longList, view.primary(), view.surplus(), overflow.drops(), List.of()));
         screen.init(mc, 320, 240);
         require(mc.font.width(line(screen)) <= 320 - 52 && line(screen).contains("…")
@@ -89,7 +101,7 @@ final class GraphSummaryScenario {
                         && tail.replace(" ", "").contains(text("drop_warning").getString().replace(" ", "")),
                 "Last materials or drop warning unreachable in long tooltip: " + tail);
 
-        projection.set(screen, PlanView.from(input, request,
+        project(screen, PlanView.from(input, request,
                 new CraftSearch(input, request, List.of(new ResourceLedger.Source("chest", 0, new ItemStack(Items.DIAMOND, 5))),
                         new SearchBudget(1_000_000_000L), SearchBudget.DEFAULT_MAX_STEPS, ignored -> null).run(),
                 List.of(), List.of(new ItemStack(Items.DIAMOND, 5))));
@@ -97,7 +109,20 @@ final class GraphSummaryScenario {
         require(line(screen).contains(count(5, Items.DIAMOND)) && !line(screen).contains(text("surplus_summary", "").getString())
                         && !line(screen).contains(text("overflow").getString()), "Old surplus survived a route change");
         WorkstationStripScenario.verify(mc, screen);
-        GraphFocusScenario.verify(mc, input, projection);
+        GraphFocusScenario.verify(mc, input);
+    }
+
+    /** 隔离画面中的清单和链图使用同一份只读投影，空草稿模拟换代等待。
+     * Keep the isolated graph and bill on one read-only projection. A null draft simulates a pending change. */
+    static void project(CraftingPlanOverlay screen, PlanView view) throws ReflectiveOperationException {
+        var draft = CraftingPlanOverlay.class.getDeclaredField("draft");
+        draft.setAccessible(true);
+        draft.set(screen, view == null ? null : new CraftingService.Draft(CraftingDetailPayloads.NO_TOKEN, view,
+                new PlanView.Choices(List.of(), false)));
+        if (view == null) return;
+        var projection = CraftingPlanOverlay.class.getDeclaredField("displayedView");
+        projection.setAccessible(true);
+        projection.set(screen, view);
     }
 
     static CraftingPlanOverlay review(Minecraft mc, ResourceLocation recipe) throws Exception {

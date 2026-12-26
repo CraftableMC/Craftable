@@ -5,7 +5,6 @@ import static org.craftablemc.craftable.client.GraphSummaryScenario.capture;
 import static org.craftablemc.craftable.client.PlanningClientFixture.field;
 import static org.craftablemc.craftable.client.PlanningClientFixture.require;
 
-import java.lang.reflect.Field;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.client.Minecraft;
@@ -18,9 +17,9 @@ import org.lwjgl.glfw.GLFW;
 /** 在同一份栅栏预览上改变取景。只替换修饰键的读数，仍走详情的输入分派和实际绘制。
  * Reframe one fence preview. Substitute only modifier readings and exercise the review's own input and rendering. */
 final class GraphViewportScenario {
-    static void verify(Minecraft mc, PlanView fence, Field projection) throws Exception {
+    static void verify(Minecraft mc, PlanView fence) throws Exception {
         var screen = GraphSummaryScenario.review(mc, id("oak_fence"));
-        projection.set(screen, fence);
+        GraphSummaryScenario.project(screen, fence);
         screen.init(mc, mc.screen.width, mc.screen.height);
         var graph = (PlanGraphWidget) field(screen, "graph");
         var alt = new AtomicBoolean();
@@ -90,9 +89,20 @@ final class GraphViewportScenario {
         require(graph.x(target) == x && graph.y(target) == y && graph.scale() == 1,
                 "Ctrl+0 failed to restore the opening view after panning");
         require(geometry == graph.routingNodes() && routes == graph.connections() && labels == graph.labels()
-                        && projection.get(screen) == fence,
+                        && field(screen, "displayedView") == fence,
                 "Viewport input rebuilt the plan, node positions, routes or label slots");
         foldAndResize(mc, screen, graph, target);
+        // 平移到旧图最右侧，切换成只有目标的说明图，旧路径已经不能用来定位。
+        // At the right edge, a root-only sketch has lost the original editing path and its horizontal extent.
+        graph.editing(boards.paths.getFirst());
+        graph.mouseDragged(80, 80, 0, -10000, 0);
+        var root = new PlanView.Node("0", List.of(target.icon()), List.of(), List.of(), true, false, "",
+                net.minecraft.world.item.ItemStack.EMPTY, 0);
+        graph.show(new PlanView(org.craftablemc.craftable.api.CraftingResultCode.MISSING_INGREDIENTS, true, false, 0,
+                List.of(root), List.of(), List.of(), List.of(), List.of(), List.of(), List.of()));
+        var only = graph.items().getFirst();
+        require(graph.scale() == .75 && graph.isMouseOver(graph.x(only) + 9, graph.y(only) + 9),
+                "A shortened route left its only node outside the old viewport");
         System.out.println("GRAPH_VIEWPORT PASS zoom/anchor, Ctrl+0, Alt/release, controls, pan bounds, fold/resize");
     }
 

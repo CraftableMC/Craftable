@@ -134,7 +134,8 @@ public final class InventoryClientSmoke {
                 return;
             }
             if (mc.player == null || mc.level == null || mc.getSingleplayerServer() == null) return;
-            if (++age > 600) throw new AssertionError("Timeout at step " + step);
+            if (++age > 600) throw new AssertionError("Timeout at step " + step
+                    + (step == Step.VERIFY_FURNACE_PROGRESS ? " " + furnaceProgress.waitingFor() : ""));
             if (step == Step.CONFIGURE_WORLD) {
                 var uuid = mc.player.getUUID();
                 mc.getSingleplayerServer().execute(() -> {
