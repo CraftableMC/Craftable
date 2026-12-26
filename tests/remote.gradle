@@ -1,0 +1,70 @@
+// 仅 remote 组使用。专服只监听回环地址，配置、世界及证据每批独立。
+// Remote group only. A loopback-only dedicated server with fresh settings, world and evidence per run.
+def serverProcess
+def serverConsole
+def scope
+def verifyServer = tasks.register('verifyRemoteServer') {
+    doLast {
+        if (!serverProcess) return
+        if (!serverProcess.waitFor(20, java.util.concurrent.TimeUnit.SECONDS)) {
+            serverProcess.destroy()
+            if (!serverProcess.waitFor(5, java.util.concurrent.TimeUnit.SECONDS))
+                serverProcess.destroyForcibly().waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+            throw new GradleException("Remote server did not shut down after the client. See $serverConsole")
+        }
+        def lines = serverConsole.readLines('UTF-8')
+        def ready = lines.findIndexOf { it.endsWith("REMOTE_SERVER READY $scope") }
+        if (serverProcess.exitValue() != 0 || ready < 0 || lines.count { it.contains('REMOTE_SERVER READY ') } != 1 ||
+                lines.any { it.contains('REMOTE_SERVER FAIL') } ||
+                lines.count { it.contains('REMOTE_SERVER PASS ') } != 1 ||
+                lines.findIndexOf { it.endsWith("REMOTE_SERVER PASS $scope") } <= ready)
+            throw new GradleException("Remote dedicated server did not pass. See $serverConsole")
+        logger.lifecycle("Dedicated server passed $scope. Evidence: $serverConsole")
+    }
+}
+
+// 只取 runServer 的准备任务和启动参数。不要另开普通专服，也不要修改用户的 server.properties。
+// Borrow runServer's prerequisites and launch spec only. Never launch an ordinary server or edit its properties.
+tasks.matching { it.name == 'runServer' }.configureEach { enabled = false }
+tasks.matching { it.name == 'runClient' }.configureEach {
+    dependsOn 'runServer'
+    finalizedBy verifyServer
+    doFirst {
+        def server = tasks.getByName('runServer')
+        def runId = server.systemProperties['craftable.remoteRun']
+        scope = "run=$runId"
+        def dir = server.workingDir
+        if (runId != systemProperties['craftable.clientTestRun'] || dir != file("run/remoteServerSmoke/$runId"))
+            throw new GradleException('Dedicated fixture must have its own working directory for this client run.')
+        def port = new ServerSocket(0, 1, InetAddress.getByName('127.0.0.1')).withCloseable { it.localPort }
+        systemProperty 'craftable.remotePort', port.toString()
+        new File(dir, 'server.properties').setText("""server-ip=127.0.0.1
+server-port=$port
+online-mode=false
+enforce-secure-profile=false
+spawn-protection=0
+level-type=minecraft:flat
+generator-settings={"biome":"minecraft:plains","layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:dirt","height":2},{"block":"minecraft:grass_block","height":1}]}
+generate-structures=false
+difficulty=peaceful
+view-distance=3
+simulation-distance=3
+""", 'UTF-8')
+        // 用 JDK 参数文件避免 Windows 的命令行长度限制；保留 NeoGradle 工具链和 JVM 参数。
+        // Preserve the NeoGradle toolchain and JVM options. A JDK argument file avoids Windows length limits.
+        def flags = server.allJvmArgs + ['-cp', server.classpath.asPath, server.mainClass.get()] + server.args
+        def launch = new File(dir, 'server.args')
+        launch.setText(flags.collect { '"' + it.toString().replace('\\', '\\\\').replace('"', '\\"') + '"' }.join('\n'), 'UTF-8')
+        def builder = new ProcessBuilder(server.javaLauncher.get().executablePath.toString(), '@server.args')
+        server.environment.each { name, value -> builder.environment().put(name, value.toString()) }
+        serverConsole = new File(dir, 'console.log')
+        logger.lifecycle("Launching dedicated server for $scope. Evidence: $serverConsole")
+        serverProcess = builder.directory(dir).redirectErrorStream(true).redirectOutput(serverConsole).start()
+        def deadline = System.nanoTime() + 90_000_000_000L
+        while (serverProcess.alive && System.nanoTime() < deadline) {
+            if (serverConsole.getText('UTF-8').contains("REMOTE_SERVER READY $scope")) return
+            Thread.sleep(250)
+        }
+        throw new GradleException("Dedicated server did not become ready. See $serverConsole")
+    }
+}

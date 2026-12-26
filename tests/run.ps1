@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('unit', 'server', 'inventory', 'planning', 'settings', 'diagnostic', 'knowledge', 'baseline', 'all')]
+    [ValidateSet('unit', 'server', 'inventory', 'planning', 'settings', 'diagnostic', 'knowledge', 'remote', 'baseline', 'all')]
     [string]$Group = 'unit',
     [ValidateSet('lease', 'timing')]
     [string]$Diagnostic,
@@ -30,6 +30,7 @@ function Resolve-TestPlan {
         'inventory' { New-TestStep @('runClient', '-PcraftableClientSuite=inventory') 'inventory' }
         'planning'  { New-TestStep @('runClient', '-PcraftableClientSuite=planning') 'planning' }
         'settings'  { New-TestStep @('runClient', '-PcraftableClientSuite=settings') 'settings' }
+        'remote'    { New-TestStep @('runClient', '-PcraftableClientSuite=remote') 'remote' }
         'diagnostic' { New-TestStep @('runClient', '-PcraftableClientSuite=planning', "-PcraftableClientDiagnostic=$Mode") 'planning' $Mode }
         'knowledge' {
             New-TestStep @('runServer', '-PcraftableKnowledgePhase=warmup') '' 'none' 'warmup'
@@ -119,7 +120,7 @@ function Assert-ResponsibilityNames {
 
 function Invoke-RunnerSelfTest {
     $checks = 0
-    foreach ($name in @('unit', 'server', 'inventory', 'planning', 'settings', 'knowledge', 'baseline', 'all')) {
+    foreach ($name in @('unit', 'server', 'inventory', 'planning', 'settings', 'knowledge', 'remote', 'baseline', 'all')) {
         if (@(Resolve-TestPlan $name '').Count -eq 0) { throw "Empty plan for $name" }; $checks++
     }
     if (@(Resolve-TestPlan 'knowledge' '').Count -ne 2 -or @(Resolve-TestPlan 'all' '').Count -ne 5) { throw 'Lost regular test step.' }; $checks++
@@ -144,7 +145,7 @@ function Invoke-RunnerSelfTest {
     }
     $id = '11111111-1111-1111-1111-111111111111'
     $old = '22222222-2222-2222-2222-222222222222'
-    foreach ($scope in @(@('planning', 'none'), @('settings', 'none'), @('planning', 'lease'), @('planning', 'timing'), @('inventory', 'none'))) {
+    foreach ($scope in @(@('planning', 'none'), @('settings', 'none'), @('planning', 'lease'), @('planning', 'timing'), @('inventory', 'none'), @('remote', 'none'))) {
         $start = "CLIENT_TEST START suite=$($scope[0]) diagnostic=$($scope[1]) run=$id"
         $pass = "CLIENT_TEST PASS suite=$($scope[0]) diagnostic=$($scope[1]) run=$id"
         Assert-ClientRun "$start`n$pass" $scope[0] $scope[1]; $checks++
@@ -167,7 +168,7 @@ function Invoke-RunnerSelfTest {
         try { Assert-ClientRun "$start`n$marker FAIL assertion`n$pass" 'planning' 'none' } catch { $failed = $true }
         if (!$failed) { throw "A $marker failure was overridden by PASS." }; $checks++
     }
-    foreach ($scope in @(@('settings', 'none'), @('inventory', 'none'), @('planning', 'lease'), @('planning', 'timing'))) {
+    foreach ($scope in @(@('settings', 'none'), @('inventory', 'none'), @('planning', 'lease'), @('planning', 'timing'), @('remote', 'none'))) {
         $failed = $false
         $filteredStart = "CLIENT_TEST START suite=$($scope[0]) diagnostic=$($scope[1]) run=$id"
         $filteredPass = "CLIENT_TEST PASS suite=$($scope[0]) diagnostic=$($scope[1]) run=$id"
@@ -277,8 +278,14 @@ try {
                 Copy-Item -LiteralPath $log -Destination (Join-Path $outputDir "$number-$runName.log")
             }
         }
-        try { Assert-ProcessExit $code } catch { throw "Test group '$scopeName' failed at step $number (exit $code). See $consoleLog" }
         $console = Get-Content -LiteralPath $consoleLog -Raw
+        if ($step.Suite -eq 'remote' -and $console -match 'Launching dedicated server for run=([0-9a-f-]{36})') {
+            $remoteLog = Join-Path $projectRoot "run/remoteServerSmoke/$($Matches[1])/console.log"
+            if (Test-Path -LiteralPath $remoteLog) {
+                Copy-Item -LiteralPath $remoteLog -Destination (Join-Path $outputDir "$number-server.log")
+            }
+        }
+        try { Assert-ProcessExit $code } catch { throw "Test group '$scopeName' failed at step $number (exit $code). See $consoleLog" }
         if ($step.Suite) { Assert-ClientRun $console $step.Suite $step.Diagnostic }
         if ($step.Arguments -contains 'runGameTestServer' -and $console -notmatch 'All \d+ required tests passed') {
             throw "GameTest completion marker missing from $consoleLog"

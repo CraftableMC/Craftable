@@ -60,13 +60,16 @@ if (suppliedRetiredSelectors)
 
 def craftableClientSuite = project.findProperty('craftableClientSuite')?.toString()
 def craftableClientDiagnostic = project.findProperty('craftableClientDiagnostic')?.toString()
-if (project.hasProperty('craftableClientSuite') && !(craftableClientSuite in ['inventory', 'planning', 'settings']))
-    throw new GradleException('craftableClientSuite must be inventory, planning, or settings.')
+if (project.hasProperty('craftableClientSuite') && !(craftableClientSuite in ['inventory', 'planning', 'settings', 'remote']))
+    throw new GradleException('craftableClientSuite must be inventory, planning, settings, or remote.')
 if (!project.hasProperty('craftableClientDiagnostic')) craftableClientDiagnostic = 'none'
 if (!(craftableClientDiagnostic in ['none', 'lease', 'timing']) || craftableClientDiagnostic != 'none' && craftableClientSuite != 'planning')
     throw new GradleException('Client diagnostics require the planning suite and must be lease or timing.')
 def craftableClientRun = craftableClientSuite ? java.util.UUID.randomUUID().toString() : null
 def craftableKnowledgePhase = project.findProperty('craftableKnowledgePhase')?.toString()
+def remoteSmoke = craftableClientSuite == 'remote'
+if (remoteSmoke && craftableKnowledgePhase)
+    throw new GradleException('Remote login and knowledge restart need separate test worlds.')
 if (project.hasProperty('craftableKnowledgePhase') && !(craftableKnowledgePhase in ['warmup', 'restart']))
     throw new GradleException('craftableKnowledgePhase must be warmup or restart.')
 def craftableKnowledgeExpectedCache = project.findProperty('craftableKnowledgeExpectedCache')?.toString()
@@ -112,6 +115,11 @@ runs {
     server {
         systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
         argument '--nogui'
+        if (remoteSmoke) {
+            workingDirectory project.layout.projectDirectory.dir("run/remoteServerSmoke/${craftableClientRun}")
+            modSource project.sourceSets.integrationTest
+            systemProperty 'craftable.remoteRun', craftableClientRun
+        }
         if (craftableKnowledgePhase) {
             modSource project.sourceSets.integrationTest
             systemProperty 'craftable.knowledgePhase', craftableKnowledgePhase
@@ -237,6 +245,12 @@ if (craftableClientSuite) {
                 throw new GradleException("Client ${craftableClientSuite}/${craftableClientDiagnostic} did not pass this run; inspect ${clientLog}")
         }
     }
+}
+
+if (remoteSmoke) {
+    // 同一构建启动两个 JVM，共用 NeoGradle 的编译结果，避免并发 Gradle 互锁。
+    // One build, two JVMs. Reuse NeoGradle's prepared classes without competing Gradle project locks.
+    apply from: 'tests/remote.gradle'
 }
 
 if (craftableKnowledgePhase) {

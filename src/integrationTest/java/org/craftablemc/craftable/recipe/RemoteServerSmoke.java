@@ -1,0 +1,106 @@
+package org.craftablemc.craftable.recipe;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import org.craftablemc.craftable.Craftable;
+
+/** 专服独立核对实际扣料和交付。重连后改用竹子，让跨连接复用旧库存必定暴露。
+ * Check the actual debit and delivery server-side. Switching to bamboo on reconnect exposes stale inventory. */
+@EventBusSubscriber(modid = Craftable.MOD_ID, value = Dist.DEDICATED_SERVER)
+public final class RemoteServerSmoke {
+    private static final String RUN = System.getProperty("craftable.remoteRun", "");
+    private static final BlockPos CHEST = new BlockPos(1, -60, 1);
+    private static long started;
+    private static int visits;
+    private static Object generation;
+    private static boolean stopped;
+
+    @SubscribeEvent public static void tick(ServerTickEvent.Post event) {
+        if (RUN.isEmpty() || stopped) return;
+        var server = event.getServer();
+        if (started == 0) {
+            if (!"127.0.0.1".equals(server.getLocalIp())) {
+                fail(server, new AssertionError("Expected isolated loopback server"));
+                return;
+            }
+            // 首位玩家进服前只读观察已发布的索引。构造目录会触发兜底建库，掩盖启动或首次查询的问题。
+            // Observe the published index before anyone joins. A catalog constructor could mask a lazy rebuild.
+            try {
+                var indexes = CraftingRecipes.class.getDeclaredField("INDEXES");
+                indexes.setAccessible(true);
+                generation = ((java.util.Map<?, ?>) indexes.get(null)).get(server);
+                if (!CraftingRecipes.isCurrentGeneration(server, generation))
+                    throw new AssertionError("Server startup did not publish its recipe index");
+            } catch (ReflectiveOperationException | RuntimeException | AssertionError failure) {
+                fail(server, failure);
+                return;
+            }
+            started = System.nanoTime();
+            Craftable.LOGGER.warn("REMOTE_SERVER READY run={}", RUN);
+        }
+        if (visits == 2) {
+            stopped = true;
+            Craftable.LOGGER.warn("REMOTE_SERVER PASS run={}", RUN);
+            server.halt(false);
+        } else if (System.nanoTime() - started > 150_000_000_000L) {
+            fail(server, new AssertionError("Timeout after " + visits + " visits"));
+        }
+    }
+
+    @SubscribeEvent public static void joined(PlayerEvent.PlayerLoggedInEvent event) {
+        if (RUN.isEmpty() || stopped || !(event.getEntity() instanceof ServerPlayer player)) return;
+        var server = player.getServer();
+        try {
+            if (started == 0 || server.getPlayerCount() != 1 || visits > 1)
+                throw new AssertionError("Unexpected test connection");
+            if (!CraftingRecipes.isCurrentGeneration(server, generation))
+                throw new AssertionError("Login replaced the startup catalog on visit " + (visits + 1));
+            var level = player.serverLevel();
+            player.teleportTo(0.5, -60, 0.5);
+            level.setBlockAndUpdate(CHEST, Blocks.CHEST.defaultBlockState());
+            // 竹块需要 3×3。让木板路线确定缺竹子，避免缺工作台先挡住这条对照路线。
+            // Bamboo blocks need 3×3. Isolate the material shortage on the plank route from a missing table.
+            if (visits == 1) level.setBlockAndUpdate(CHEST.east(), Blocks.CRAFTING_TABLE.defaultBlockState());
+            var chest = (ChestBlockEntity) level.getBlockEntity(CHEST);
+            if (!chest.isEmpty() || player.getInventory().countItem(Items.STICK) != (visits == 0 ? 0 : 8))
+                throw new AssertionError("Unexpected initial inventory or persisted debit");
+            chest.setItem(0, visits == 0 ? new ItemStack(Items.OAK_PLANKS, 4) : new ItemStack(Items.BAMBOO, 2));
+            Craftable.LOGGER.warn("REMOTE_SERVER joined visit={} chest={}", visits + 1, chest.getItem(0));
+        } catch (Throwable failure) {
+            fail(server, failure);
+        }
+    }
+
+    @SubscribeEvent public static void left(PlayerEvent.PlayerLoggedOutEvent event) {
+        if (RUN.isEmpty() || stopped || !(event.getEntity() instanceof ServerPlayer player)) return;
+        try {
+            var chest = (ChestBlockEntity) player.serverLevel().getBlockEntity(CHEST);
+            int sticks = player.getInventory().countItem(Items.STICK);
+            if (!chest.isEmpty() || sticks != (visits == 0 ? 8 : 9))
+                throw new AssertionError("Wrong settlement: chest=" + chest.getItem(0) + ", sticks=" + sticks);
+            if (!CraftingRecipes.isCurrentGeneration(player.getServer(), generation))
+                throw new AssertionError("A query replaced the startup catalog on visit " + (visits + 1));
+            var catalog = new CraftingRecipes(player, false);
+            visits++;
+            Craftable.LOGGER.warn("REMOTE_SERVER settled visit={} chest=empty sticks={} startupIndexReused=true {}", visits, sticks, catalog.knowledgeStats());
+        } catch (Throwable failure) {
+            fail(player.getServer(), failure);
+        }
+    }
+
+    private static void fail(MinecraftServer server, Throwable failure) {
+        stopped = true;
+        Craftable.LOGGER.error("REMOTE_SERVER FAIL run=" + RUN + " visits=" + visits, failure);
+        server.halt(false);
+    }
+}
