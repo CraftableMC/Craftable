@@ -7,7 +7,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.BiPredicate;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import net.minecraft.client.Minecraft;
@@ -57,6 +59,12 @@ final class RecipeChoicePage extends AbstractWidget {
     private boolean navigating;
     private int lastX, lastY;
     @Nullable private Component problem;
+    private Function<ResourceLocation, ResourceLocation> selectedFuel = id -> null;
+    private BiPredicate<PlanView.Candidate, ResourceLocation> applyFuel = (candidate, item) -> false;
+    @Nullable private ResourceLocation pendingFuel;
+    @Nullable private RecipeFuelPicker picker;
+    private int fuelBatches;
+    private boolean root;
 
     RecipeChoicePage(Consumer<PlanView.Candidate> choose, Map<ResourceLocation, CraftingResultCode> probes, Runnable automatic) {
         super(0, 0, 0, 0, text("choose_recipe"));
@@ -81,6 +89,10 @@ final class RecipeChoicePage extends AbstractWidget {
     }
 
     void open() {
+        backFromFuel();
+        fuelBatches = 0;
+        root = false;
+        selected = Set.of();
         category = null;
         candidates = List.of();
         problem = null;
@@ -92,6 +104,69 @@ final class RecipeChoicePage extends AbstractWidget {
     void target(Component target, Set<ResourceLocation> selection) {
         setMessage(target);
         selected = Set.copyOf(selection);
+        updateFuel();
+    }
+
+    void fuelActions(Function<ResourceLocation, ResourceLocation> selected,
+            BiPredicate<PlanView.Candidate, ResourceLocation> apply) {
+        selectedFuel = selected;
+        applyFuel = apply;
+    }
+
+    void fuelBatches(int batches, boolean root) {
+        fuelBatches = Math.max(0, batches);
+        this.root = root;
+    }
+
+    // 根配方的次数由滑块指定。换中间做法后批次数需重新规划，这时只估一次。
+    // The slider fixes the root batch count. Another intermediate route needs replanning, so estimate one run.
+    private int batches(ResourceLocation recipe) {
+        return root || selected(recipe) ? fuelBatches : 0;
+    }
+    @Nullable RecipeFuelPicker fuelPicker() { return picker; }
+
+    // 火苗入口只记录做法身份。等当前节点的候选到达后再打开，绝不借用上一节点的配方。
+    // A graph shortcut holds just the recipe ID until this node's own candidates arrive.
+    void requestFuel(ResourceLocation recipe) {
+        pendingFuel = recipe;
+        if (loaded && !refreshing) updateFuel();
+    }
+
+    private void updateFuel() {
+        for (var card : candidates) card.selectFuel(selectedFuel.apply(card.candidate().recipe()));
+        if (!loaded || refreshing) return;
+        if (picker != null) {
+            if (candidates.stream().noneMatch(card -> picker.matches(card, selected(card.candidate().recipe())))) picker = null;
+            else picker.refreshStock(batches(picker.recipe()));
+        }
+        if (pendingFuel == null) return;
+        for (var card : candidates) if (card.candidate().recipe().equals(pendingFuel)) {
+            openFuel(card);
+            break;
+        }
+        pendingFuel = null;
+    }
+
+    private void openFuel(RecipeChoiceCard card) {
+        if (card.pattern() == null || !card.pattern().selectableFuel()
+                || card.candidate().rejection() == CraftingResultCode.UNSUPPORTED_RECIPE) return;
+        var id = card.candidate().recipe();
+        picker = new RecipeFuelPicker(card, selected(id), batches(id), applyFuel);
+        picker.position(viewport, bodyBounds());
+        moving = false;
+    }
+
+    boolean backFromFuel() {
+        boolean active = pendingFuel != null || picker != null;
+        pendingFuel = null;
+        picker = null;
+        if (active) {
+            moving = false;
+            // Esc 后的按键跟随原做法。上帧指针还在燃料列表上，不能用它覆盖配方焦点。
+            // After Esc, keep the recipe focus until pointer motion. The previous frame belonged to the picker.
+            navigating = true;
+        }
+        return active;
     }
 
     void show(PlanView.Choices choices) {
@@ -119,6 +194,7 @@ final class RecipeChoicePage extends AbstractWidget {
                 .flatMap(group -> group.stream().sorted(byStation)).toList();
         layout();
         if (first) locateSelection();
+        updateFuel();
     }
 
     void observe(ResourceLocation recipe, PlanView view, List<String> paths) {
@@ -205,6 +281,7 @@ final class RecipeChoicePage extends AbstractWidget {
         reset = new ScreenRectangle(filter.left() - 24, top + 4, 20, 20);
         viewport = new ScreenRectangle(getX() + INSET, top + HEADER, width - 2 * INSET,
                 getBottom() - INSET - top - HEADER);
+        if (picker != null) picker.position(viewport, bodyBounds());
     }
 
     ScreenRectangle bodyBounds() {
@@ -231,10 +308,15 @@ final class RecipeChoicePage extends AbstractWidget {
     }
 
     boolean over(double x, double y) {
-        return inside(bodyBounds(), x, y) || inside(tabs.row(), x, y);
+        return inside(bodyBounds(), x, y) || (picker == null ? inside(tabs.row(), x, y) : picker.overTab(x, y));
     }
 
     List<RecipeChoiceCard> cards() { return cards; }
+    // 链图可以直达被「仅当前环境」隐藏的做法。失效与权限由详情会话另行检查。
+    // Graph shortcuts can reach a candidate hidden by the environment filter. The session checks freshness and access.
+    boolean hasCandidate(ResourceLocation recipe) {
+        return candidates.stream().anyMatch(card -> card.candidate().recipe().equals(recipe));
+    }
     boolean currentOnly() { return currentOnly; }
     boolean selected(ResourceLocation id) { return selected.contains(id); }
     @Nullable WorkstationCapability category() { return category; }
@@ -273,6 +355,11 @@ final class RecipeChoicePage extends AbstractWidget {
         return box == null ? null : RecipeChoiceCard.diagramBounds(box);
     }
 
+    @Nullable ScreenRectangle fuelBounds(int index) {
+        var box = cardBounds(index);
+        return box == null || picker != null ? null : cards.get(index).fuelBounds(box);
+    }
+
     private void locateSelection() {
         focus = 0;
         for (int i = 0; i < cards.size(); i++) if (selected(cards.get(i).candidate().recipe())) {
@@ -281,7 +368,7 @@ final class RecipeChoicePage extends AbstractWidget {
         }
     }
 
-    private static boolean inside(@Nullable ScreenRectangle box, double x, double y) {
+    static boolean inside(@Nullable ScreenRectangle box, double x, double y) {
         return box != null && x >= box.left() && x < box.right() && y >= box.top() && y < box.bottom();
     }
 
@@ -321,7 +408,7 @@ final class RecipeChoicePage extends AbstractWidget {
 
     @Override public void onClick(double x, double y, int button) {
         navigating = false;
-        boolean control = inside(reset, x, y) || inside(filter, x, y)
+        boolean control = picker != null ? picker.pager(x, y) : inside(reset, x, y) || inside(filter, x, y)
                 || inside(previousBounds(), x, y) || inside(nextBounds(), x, y);
         moving = !control && inside(bodyBounds(), x, y) && y < viewport.top();
         for (int i = 2; i < 4; i++) moving |= inside(gripBounds(i), x, y);
@@ -329,6 +416,8 @@ final class RecipeChoicePage extends AbstractWidget {
             placed = true;
             offsetX = (int) x - getX();
             offsetY = (int) y - getY();
+        } else if (picker != null) {
+            if (picker.click(x, y)) backFromFuel();
         } else if (inside(stationPreviousBounds(), x, y)) tabs.scroll(-1);
         else if (inside(stationNextBounds(), x, y)) tabs.scroll(1);
         else if (inside(reset, x, y)) activateHeader(tabs.size());
@@ -339,7 +428,8 @@ final class RecipeChoicePage extends AbstractWidget {
             for (int i = 0; i < cards.size(); i++) if (inside(cardBounds(i), x, y)) {
                 focus = i;
                 header = -1;
-                choose.accept(cards.get(i).candidate());
+                if (inside(fuelBounds(i), x, y)) openFuel(cards.get(i));
+                else choose.accept(cards.get(i).candidate());
                 return;
             }
         } else for (int i = 0; i < tabs.size(); i++) if (inside(tabs.bounds(i), x, y)) {
@@ -354,7 +444,8 @@ final class RecipeChoicePage extends AbstractWidget {
         // 到达标签边界仍消费滚轮，不能顺势翻配方页或平移底下的链图。
         // Consume the wheel even at a tab boundary. Never turn a recipe page or pan the graph underneath.
         int step = vertical > 0 ? -1 : 1;
-        if (inside(tabs.row(), x, y)) tabs.scroll(step);
+        if (picker != null) picker.turn(step);
+        else if (inside(tabs.row(), x, y)) tabs.scroll(step);
         else turn(step);
         return true;
     }
@@ -365,7 +456,22 @@ final class RecipeChoicePage extends AbstractWidget {
     }
 
     @Override public boolean keyPressed(int key, int scan, int modifiers) {
+        if (picker != null) {
+            navigating = true;
+            if (picker.key(key)) backFromFuel();
+            return true;
+        }
         switch (key) {
+            case GLFW_KEY_F -> {
+                // 鼠标可以直接指向另一行的燃料格。键盘移动过后，F 跟随键盘焦点。
+                // The pointer may rest on another row's fuel. After navigation F follows keyboard focus.
+                if (!navigating) for (int i = 0; i < cards.size(); i++) if (inside(cardBounds(i), lastX, lastY)) {
+                    focus = i;
+                    header = -1;
+                    break;
+                }
+                if (header < 0 && !cards.isEmpty()) openFuel(cards.get(focus));
+            }
             case GLFW_KEY_HOME -> header = 0;
             case GLFW_KEY_END -> header = tabs.size() + 1;
             case GLFW_KEY_PAGE_UP -> turn(-1);
@@ -406,6 +512,10 @@ final class RecipeChoicePage extends AbstractWidget {
 
     @Override protected void updateWidgetNarration(NarrationElementOutput narration) {
         narration.add(NarratedElementType.TITLE, getMessage());
+        if (picker != null) {
+            narration.add(NarratedElementType.USAGE, picker.narration().toArray(Component[]::new));
+            return;
+        }
         if (!badge().isEmpty()) narration.add(NarratedElementType.HINT, notice());
         if (header >= 0) narration.add(NarratedElementType.USAGE, headerTooltip(header).toArray(Component[]::new));
         else if (!cards.isEmpty()) {
@@ -433,12 +543,13 @@ final class RecipeChoicePage extends AbstractWidget {
 
     void background(GuiGraphics g) {
         updateEnvironment();
-        tabs.background(g, category, false);
+        if (picker == null) tabs.background(g, category, false);
+        else picker.background(g);
         var box = bodyBounds();
         panelBand(g, box.top(), 5, 0, 5);
         panelBand(g, box.top() + 5, box.height() - 10, 5, 1);
         panelBand(g, box.bottom() - 5, 5, 131, 5);
-        tabs.background(g, category, true);
+        if (picker == null) tabs.background(g, category, true);
     }
 
     // 原版创造栏的主体占 195×136。四角各保留 5×5，中央沿标题空白处取样，避开原版物品格。
@@ -449,7 +560,7 @@ final class RecipeChoicePage extends AbstractWidget {
         g.blit(PANEL_TEXTURE, getRight() - 5, y, 5, h, 190, v, 5, sourceHeight, 256, 256);
     }
 
-    private static void drawArrow(GuiGraphics g, ScreenRectangle box, int direction, boolean enabled, boolean station, int mx, int my) {
+    static void drawArrow(GuiGraphics g, ScreenRectangle box, int direction, boolean enabled, boolean station, int mx, int my) {
         String sprite = "recipe_book/page_" + (direction == 1 ? "forward" : "backward")
                 + (enabled && inside(box, mx, my) ? "_highlighted" : "");
         int x = box.left() + (box.width() - 8) / 2, y = box.top() + (box.height() - 11) / 2;
@@ -483,6 +594,10 @@ final class RecipeChoicePage extends AbstractWidget {
         boolean keyboard = isFocused() && navigating;
         // 窗口可能部分出屏，-1 也可能命中真实槽位。 / Even -1 can hit a slot when the window is off-screen.
         if (moving || keyboard || !over(mx, my)) mx = my = Integer.MIN_VALUE;
+        if (picker != null) {
+            picker.draw(g, mx, my, keyboard, screenWidth, screenHeight);
+            return;
+        }
         List<Component> tooltip = List.of();
         int tx = mx, ty = my;
         var badge = badge();

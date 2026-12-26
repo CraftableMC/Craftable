@@ -2,6 +2,7 @@ package org.craftablemc.craftable.client;
 
 import java.util.List;
 import javax.annotation.Nullable;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.Ingredient;
@@ -12,7 +13,7 @@ import org.craftablemc.craftable.workstation.WorkstationCapability;
 
 /** 只投影已知原版布局，配方数据不授予执行权限。
  * Project only known vanilla layouts. Recipe data does not grant authority to execute. */
-record RecipeCardPattern(RecipeStepInfo step) {
+record RecipeCardPattern(RecipeStepInfo step, @Nullable Item selectedFuel) {
     enum Fuel { NONE, HEAT, LAVA_BUCKET, BLAZE_POWDER }
 
     /** 配方由当前同步目录提供。接水和酿造使用各自的虚拟身份，不能按成品猜做法。
@@ -29,7 +30,7 @@ record RecipeCardPattern(RecipeStepInfo step) {
 
     @Nullable
     private static RecipeCardPattern from(@Nullable RecipeStepInfo step) {
-        return step == null ? null : new RecipeCardPattern(step);
+        return step == null ? null : new RecipeCardPattern(step, null);
     }
 
     int gridSize() { return step.gridSize(); }
@@ -41,6 +42,7 @@ record RecipeCardPattern(RecipeStepInfo step) {
     ItemStack byproduct() { return step.byproduct(); }
     boolean collectsWater() { return step.collectsWater(); }
     WorkstationCapability workstation() { return step.workstation(); }
+    boolean selectableFuel() { return step.requiresFuel() && station() != WorkstationCapability.BREWING_STAND; }
 
     Ingredient ingredient(int column, int row) {
         int index = row * sourceWidth() + column;
@@ -48,6 +50,8 @@ record RecipeCardPattern(RecipeStepInfo step) {
     }
 
     ItemStack input(int column, int row, long frame) {
+        if (collectsWater() && column == 1 && row == 0 && selectedFuel != null)
+            return new ItemStack(selectedFuel == Items.LAVA_BUCKET ? Items.LAVA_BUCKET : Items.BUCKET);
         var options = ingredient(column, row).getItems();
         return options.length == 0 ? ItemStack.EMPTY : options[Math.floorMod(frame, options.length)];
     }

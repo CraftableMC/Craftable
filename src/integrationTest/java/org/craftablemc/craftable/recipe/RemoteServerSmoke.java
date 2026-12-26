@@ -24,6 +24,7 @@ public final class RemoteServerSmoke {
     private static int visits;
     private static Object generation;
     private static boolean stopped;
+    private static boolean suppliedFurnace;
 
     @SubscribeEvent public static void tick(ServerTickEvent.Post event) {
         if (RUN.isEmpty() || stopped) return;
@@ -47,6 +48,30 @@ public final class RemoteServerSmoke {
             }
             started = System.nanoTime();
             Craftable.LOGGER.warn("REMOTE_SERVER READY run={}", RUN);
+        }
+        if (visits == 1 && !suppliedFurnace && server.getPlayerCount() == 1) {
+            var player = server.getPlayerList().getPlayers().getFirst();
+            // 原木棍检验必须先完成，否则新木板会改变竹子路线的对照条件。
+            // Supply the competing plank only after the bamboo debit, keeping the original stick comparison intact.
+            if (player.getInventory().countItem(Items.STICK) == 9) {
+                try {
+                    var level = player.serverLevel();
+                    var chest = (ChestBlockEntity) level.getBlockEntity(CHEST);
+                    if (!chest.isEmpty() || player.getInventory().countItem(Items.OAK_PLANKS) != 0)
+                        throw new AssertionError("Bamboo request did not settle before adding smelting inputs");
+                    level.setBlockAndUpdate(CHEST.east(2), Blocks.FURNACE.defaultBlockState());
+                    chest.setItem(0, new ItemStack(Items.COBBLESTONE));
+                    chest.setItem(1, new ItemStack(Items.COAL));
+                    if (!player.getInventory().add(new ItemStack(Items.OAK_PLANKS)))
+                        throw new AssertionError("Could not add the competing fuel");
+                    player.containerMenu.broadcastChanges();
+                    suppliedFurnace = true;
+                    Craftable.LOGGER.warn("REMOTE_SERVER smelt supplied chest=cobblestone+coal player=9sticks+plank");
+                } catch (Throwable failure) {
+                    fail(server, failure);
+                    return;
+                }
+            }
         }
         if (visits == 2) {
             stopped = true;
@@ -88,6 +113,13 @@ public final class RemoteServerSmoke {
             int sticks = player.getInventory().countItem(Items.STICK);
             if (!chest.isEmpty() || sticks != (visits == 0 ? 8 : 9))
                 throw new AssertionError("Wrong settlement: chest=" + chest.getItem(0) + ", sticks=" + sticks);
+            if (visits == 1) {
+                var inventory = player.getInventory();
+                if (!suppliedFurnace || inventory.countItem(Items.STONE) != 1 || inventory.countItem(Items.OAK_PLANKS) != 1
+                        || inventory.countItem(Items.COAL) != 0 || inventory.countItem(Items.COBBLESTONE) != 0)
+                    throw new AssertionError("Remote smelt did not spend the exact chest inputs or keep the alternative fuel");
+                Craftable.LOGGER.warn("REMOTE_SERVER smelt settled chest=empty coal=0 cobblestone=0 stone=1 planks=1 sticks=9");
+            }
             if (!CraftingRecipes.isCurrentGeneration(player.getServer(), generation))
                 throw new AssertionError("A query replaced the startup catalog on visit " + (visits + 1));
             var catalog = new CraftingRecipes(player, false);

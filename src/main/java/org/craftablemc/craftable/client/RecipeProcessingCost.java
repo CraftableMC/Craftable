@@ -43,6 +43,7 @@ record RecipeProcessingCost(RecipeCardPattern pattern) {
     @Nullable
     private FuelSample sample(long frame) {
         var station = pattern.station();
+        if (pattern.selectedFuel() != null) return fuelSample(station, pattern.selectedFuel(), frame);
         switch (pattern.fuel(frame)) {
             case NONE: return null;
             case BLAZE_POWDER: return fuelSample(station, Items.BLAZE_POWDER, frame);
@@ -72,7 +73,7 @@ record RecipeProcessingCost(RecipeCardPattern pattern) {
 
     ItemStack fuel(long frame) {
         var sample = sample(frame);
-        if (sample == null) return ItemStack.EMPTY;
+        if (sample == null) return pattern.selectedFuel() == null ? ItemStack.EMPTY : new ItemStack(pattern.selectedFuel());
         int count = pattern.fuel(frame) == RecipeCardPattern.Fuel.LAVA_BUCKET ? 1
                 : Math.ceilDiv(pattern.cooking().ticks(), sample.ticks());
         return new ItemStack(sample.item(), count);
@@ -90,10 +91,11 @@ record RecipeProcessingCost(RecipeCardPattern pattern) {
 
         var lines = new ArrayList<Component>();
         int units = Math.ceilDiv(demand, sample.ticks());
-        if (batches == 1) lines.add(text("cost_once"));
+        if (pattern.selectedFuel() != null) lines.add(text("fuel_pinned", units));
+        else if (batches == 1) lines.add(text("cost_once"));
         else lines.add(batches > 0 ? text("cost_yield", batches) : text("cost_units", units));
         if (kind == RecipeCardPattern.Fuel.LAVA_BUCKET) {
-            lines.add(text("cost_collect_lava"));
+            lines.add(text(pattern.selectedFuel() == null ? "cost_collect_lava" : "fuel_collect_heat"));
             if (units > 1) lines.add(text("cost_extra_heat"));
         } else {
             if (pattern.collectsWater()) lines.add(text("cost_collect_bucket"));

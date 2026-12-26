@@ -7,6 +7,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import javax.annotation.Nullable;
 import net.minecraft.client.Minecraft;
@@ -14,7 +15,9 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.narration.NarratedElementType;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import org.craftablemc.craftable.api.CraftingResultCode;
@@ -32,6 +35,11 @@ import static org.craftablemc.craftable.client.CraftingPlanOverlay.text;
  * The canvas owns the viewport and interaction state for one review. Selecting a demand never authorizes crafting. */
 final class PlanGraphWidget extends AbstractWidget {
     private final Consumer<List<String>> select;
+    private final PlanGraphFuelShortcut fuel = new PlanGraphFuelShortcut();
+    @Nullable private BiConsumer<List<String>, ResourceLocation> selectFuel;
+
+    void fuelSelector(BiConsumer<List<String>, ResourceLocation> callback) { selectFuel = callback; }
+    @Nullable ScreenRectangle fuelShortcut() { return fuel.bounds(); }
     private final Set<String> collapsed = new HashSet<>();
     private final Map<String, List<Link>> upstream = new HashMap<>(), downstream = new HashMap<>();
     private final Set<Link> litLinks = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
@@ -51,6 +59,11 @@ final class PlanGraphWidget extends AbstractWidget {
     private PlanGraphLayout.Result result;
     private boolean allAmounts;
     private boolean covered;
+    private boolean pending;
+
+    // 更新库存或选择时保留锚点与折叠，不把上一笔库存的金框和燃料当成新结论。
+    // Retain anchors and folds through edits, but never quote the old supply diagram as current.
+    void pending(boolean value) { pending = value; fuel.clear(); }
     @Nullable private WorkstationCapability hoveredStation;
     @Nullable private WorkstationCapability highlightedStation;
     private String editing = "";
@@ -58,6 +71,7 @@ final class PlanGraphWidget extends AbstractWidget {
     private Set<String> lit = Set.of();
     private PlanView view;
     private Map<String, Object> alternativeGroups = Map.of();
+    private Map<String, ResourceLocation> fuelPins = Map.of();
     private Object geometryKey;
 
     PlanGraphWidget(int x, int y, int width, int height, Consumer<List<String>> select) {
@@ -83,6 +97,7 @@ final class PlanGraphWidget extends AbstractWidget {
     void resize(int width, int height) {
         setWidth(width);
         setHeight(height);
+        fuel.clear();
         viewport.resize(width, height);
         var edited = editingCell();
         if (edited != null) viewport.reveal(positions.get(edited.id));
@@ -91,11 +106,13 @@ final class PlanGraphWidget extends AbstractWidget {
 
     void zoomAt(double x, double y, int steps) {
         navigating = false;
+        fuel.clear();
         viewport.zoomAt(x, y, steps);
     }
 
     void resetView() {
         navigating = false;
+        fuel.clear();
         viewport.reset();
     }
 
@@ -108,7 +125,9 @@ final class PlanGraphWidget extends AbstractWidget {
     private static Object geometryKey(PlanView view) {
         return List.of(view.nodes().stream().map(n -> List.of(n.path(), n.recipes(), n.explanation(), n.reference(),
                         n.alternatives(), n.toProduce(), CraftPlan.stackKeys(List.of(n.estimated())),
-                        CraftPlan.stackKeys(n.needs()), CraftPlan.stackKeys(n.made()))).toList(),
+                        CraftPlan.stackKeys(n.needs()), CraftPlan.stackKeys(n.made()),
+                        n.fuel() == null ? false : List.of(CraftPlan.stackKeys(n.fuel().stock()),
+                                CraftPlan.stackKeys(List.of(n.fuel().shortage()))))).toList(),
                 view.operations().stream().map(o -> List.of(o.recipe(), o.path(), o.inputOrigins(), CraftPlan.stackKeys(o.inputs()),
                         CraftPlan.stackKeys(List.of(o.output())), CraftPlan.stackKeys(o.remainders()))).toList());
     }
@@ -116,8 +135,12 @@ final class PlanGraphWidget extends AbstractWidget {
     void editing(String path) { editing = path; }
 
     void show(PlanView view, Map<String, Object> alternativeGroups) {
+        show(view, alternativeGroups, this.view == view ? fuelPins : Map.of());
+    }
+
+    void show(PlanView view, Map<String, Object> alternativeGroups, Map<String, ResourceLocation> pins) {
         var key = view == this.view ? geometryKey : geometryKey(view);
-        boolean changed = !key.equals(geometryKey) || !this.alternativeGroups.equals(alternativeGroups);
+        boolean changed = !key.equals(geometryKey) || !this.alternativeGroups.equals(alternativeGroups) || !fuelPins.equals(pins);
         this.view = view;
         if (!changed && layoutFolds.equals(collapsed)) return;
         var anchor = editingCell();
@@ -127,7 +150,8 @@ final class PlanGraphWidget extends AbstractWidget {
         if (changed) {
             this.alternativeGroups = Map.copyOf(alternativeGroups);
             geometryKey = key;
-            byId = PlanGraphProjection.project(view, this.alternativeGroups);
+            fuelPins = Map.copyOf(pins);
+            byId = PlanGraphProjection.project(view, this.alternativeGroups, fuelPins);
             collapsed.removeIf(id -> !byId.containsKey(id) || byId.get(id).children.isEmpty());
         }
         layout(focus);
@@ -184,6 +208,7 @@ final class PlanGraphWidget extends AbstractWidget {
             upstream.computeIfAbsent(link.target(), ignored -> new ArrayList<>()).add(link);
             downstream.computeIfAbsent(link.source(), ignored -> new ArrayList<>()).add(link);
         }
+        fuel.layout(connections, byId, positions);
         focus(focus);
     }
 
@@ -260,7 +285,7 @@ final class PlanGraphWidget extends AbstractWidget {
 
     @Nullable
     private Node hit(double mx, double my) {
-        if (!isMouseOver(mx, my)) return null;
+        if (pending || !isMouseOver(mx, my)) return null;
         double localX = worldX(mx), localY = worldY(my);
         for (var node : nodes) if (node.kind() != Node.Kind.JUNCTION && localX >= node.x() && localX < node.x() + node.size()
                 && localY >= node.y() && localY < node.y() + node.size()) return node;
@@ -282,7 +307,10 @@ final class PlanGraphWidget extends AbstractWidget {
         // Keyboard panning moves nodes under a stationary cursor. Vanilla retains its keyboard flag on pointer motion.
         // 路过空白处去查看工作站时保留键盘焦点。移动到另一节点才交回鼠标。
         // Preserve keyboard focus across empty space on the way to the strip. A pointed node takes over on motion.
+        if (pending) { g.disableScissor(); return; }
         var pointed = covered ? null : hit(mouseX, mouseY);
+        if (covered || selectFuel == null || !isMouseOver(mouseX, mouseY)) fuel.clear();
+        else fuel.point(viewport, nodes, pointed, mouseX, mouseY, getX(), getY(), getRight(), getBottom());
         if (!covered) {
             if (pointed != null && (mouseX != lastMouseX || mouseY != lastMouseY)) navigating = false;
             lastMouseX = mouseX;
@@ -339,7 +367,13 @@ final class PlanGraphWidget extends AbstractWidget {
             g.pose().popPose();
         }
         g.pose().popPose();
+        var shortcut = fuel.bounds();
+        if (shortcut != null) g.blitSprite(RecipeCardDiagram.FLAME, shortcut.left(), shortcut.top(), 14, 14);
         g.disableScissor();
+        if (fuel.hit(mouseX, mouseY) != null) {
+            g.renderTooltip(font, text("fuel_shortcut"), mouseX, mouseY);
+            return;
+        }
         var active = hovered != null ? hovered : focus;
         if (active != null && !covered) renderHint(g, active);
     }
@@ -393,6 +427,8 @@ final class PlanGraphWidget extends AbstractWidget {
     }
 
     boolean selectAt(double mouseX, double mouseY) {
+        var step = fuel.hit(mouseX, mouseY);
+        if (step != null) return openFuel(step);
         var node = hit(mouseX, mouseY);
         if (node == null) return false;
         var cell = owner(node);
@@ -401,7 +437,33 @@ final class PlanGraphWidget extends AbstractWidget {
         return true;
     }
 
+    boolean openHoveredFuel() {
+        if (pending || covered || navigating) return false;
+        var step = fuel.hit(lastMouseX, lastMouseY);
+        if (step != null) return openFuel(step);
+        var node = hit(lastMouseX, lastMouseY);
+        if (node == null) return false;
+        var cell = owner(node);
+        return openFuel(PlanGraphFuelShortcut.accepts(cell) ? cell : fuel.receiver(cell));
+    }
+
+    private boolean openFuel(@Nullable Cell cell) {
+        if (cell == null || selectFuel == null || !PlanGraphFuelShortcut.accepts(cell)) return false;
+        // 一批供多处时，只有实际生产者拥有燃料选择。合批时同时约束所有体现的生产路径。
+        // Only the producer owns the fuel. For a grouped step bind all represented production paths.
+        var paths = cell.operations.isEmpty()
+                ? cell.paths.stream().filter(path -> view.nodes().stream().anyMatch(n -> n.path().equals(path)
+                        && (n.reference().isEmpty() || n.toProduce() > 0)
+                        && n.recipes().contains(cell.recipes.getFirst()))).toList()
+                : cell.operations.stream().map(i -> view.operations().get(i).path()).distinct().toList();
+        if (paths.isEmpty()) return false;
+        fuel.clear();
+        selectFuel.accept(paths, cell.recipes.getFirst());
+        return true;
+    }
+
     private void choose(Cell cell) {
+        if (cell.fuelPlaceholder()) { openFuel(fuel.receiver(cell)); return; }
         if (!cell.paths.isEmpty()) select.accept(List.copyOf(cell.paths));
     }
 
@@ -421,12 +483,14 @@ final class PlanGraphWidget extends AbstractWidget {
     }
 
     @Override protected void onDrag(double mouseX, double mouseY, double dx, double dy) {
+        fuel.clear();
         viewport.move(dx, dy);
     }
 
     @Override public boolean mouseScrolled(double x, double y, double horizontal, double vertical) {
         if (!isMouseOver(x, y)) return false;
         navigating = false;
+        fuel.clear();
         if (net.minecraft.client.gui.screens.Screen.hasShiftDown()) viewport.move(vertical * 24, 0);
         else viewport.move(0, vertical * 24);
         return true;
@@ -438,8 +502,12 @@ final class PlanGraphWidget extends AbstractWidget {
     }
 
     @Override public boolean keyPressed(int key, int scan, int modifiers) {
-        if (cells.isEmpty()) return false;
-        if (key >= 262 && key <= 265 || key == 32) navigating = true;
+        if (pending || cells.isEmpty()) return false;
+        if (key == org.lwjgl.glfw.GLFW.GLFW_KEY_F) {
+            var cell = owner(navigation.get(focusedCell));
+            return openFuel(PlanGraphFuelShortcut.accepts(cell) ? cell : fuel.receiver(cell));
+        }
+        if (key >= 262 && key <= 265 || key == 32) { navigating = true; fuel.clear(); }
         if (key == 264 || key == 265) {
             focusedCell = Math.floorMod(focusedCell + (key == 264 ? 1 : -1), navigation.size());
             var node = navigation.get(focusedCell);
@@ -466,7 +534,11 @@ final class PlanGraphWidget extends AbstractWidget {
     }
 
     List<Component> tooltip(Cell cell) {
-        if (cell.fuelPlaceholder()) return fuelTooltip(cell);
+        if (cell.fuelPlaceholder()) {
+            var hints = new ArrayList<>(fuelTooltip(cell));
+            if (selectFuel != null && fuel.receiver(cell) != null) hints.add(text("fuel_shortcut"));
+            return hints;
+        }
         var lines = new ArrayList<Component>();
         if (!cell.primary.isEmpty()) lines.add(text(cell.byproduct ? "byproduct" : "remainder"));
         if (cell.alternatives && cell.needs.size() > 1) lines.add(text("or"));
@@ -506,7 +578,11 @@ final class PlanGraphWidget extends AbstractWidget {
         if (cell.sharedBatch && cell.parents.isEmpty()) lines.add(text("shared_batch"));
         for (var id : cell.parents) {
             var target = byId.get(id);
-            if (target.fuelFrom(cell) == 0) continue;
+            if (target.fuelFrom(cell) == 0) {
+                if (!cell.explanation && target.incoming.get(cell.id).stream().anyMatch(u -> u.consumer() < 0 && u.fuel()))
+                    lines.add(text("fuel_available"));
+                continue;
+            }
             boolean container = target.incoming.get(cell.id).stream()
                     .anyMatch(u -> u.role() == PlanGraphProjection.Role.FUEL_CONTAINER);
             lines.add(text(container ? "fuel_bucket" : "as_fuel"));
@@ -521,7 +597,8 @@ final class PlanGraphWidget extends AbstractWidget {
     // 只用同步目录中的本炉型数据举例。整单失败码没有标出哪一步缺燃料。
     // Use the synchronized fuel table for this station only. A plan-level failure cannot identify a shortfall here.
     private static List<Component> fuelTooltip(Cell cell) {
-        if (!cell.icon().isEmpty()) return List.of(text("brew_supply"));
+        if (!cell.icon().isEmpty()) return List.of(cell.fuelDemand.station() == WorkstationCapability.BREWING_STAND
+                ? text("brew_supply") : text("missing", cell.icon().getCount(), cell.icon().getHoverName()));
         var pattern = cell.fuelDemand;
         var need = cell.fuelUnits > 1 ? text("heat_supply", cell.fuelUnits)
                 : text(cell.fuelUnits == 1 ? "heat_single" : "needs_fuel");

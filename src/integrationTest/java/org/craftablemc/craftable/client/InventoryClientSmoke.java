@@ -82,6 +82,7 @@ public final class InventoryClientSmoke {
         VERIFY_LATE_CONFIRMATION,
         VERIFY_FEEDBACK_TOAST,
         VERIFY_FURNACE_PROGRESS,
+        VERIFY_FUEL_CHOICE,
         VERIFY_PROCESSING_STATIONS,
         VERIFY_STATION_TABS,
         PASSED,
@@ -102,6 +103,7 @@ public final class InventoryClientSmoke {
     private static final LateConfirmationScenario lateConfirmation = new LateConfirmationScenario();
     private static final FeedbackToastScenario feedbackToast = new FeedbackToastScenario();
     private static final FurnaceProgressScenario furnaceProgress = new FurnaceProgressScenario();
+    private static final FuelChoiceScenario fuelChoice = new FuelChoiceScenario();
     private static final ProcessingStationScenario processingStations = new ProcessingStationScenario();
     private static final StationTabsScenario stationTabs = new StationTabsScenario();
     private static boolean wideEffectsRendered, compactEffectsRendered;
@@ -138,7 +140,8 @@ public final class InventoryClientSmoke {
             }
             if (mc.player == null || mc.level == null || mc.getSingleplayerServer() == null) return;
             if (++age > 600) throw new AssertionError("Timeout at step " + step
-                    + (step == Step.VERIFY_FURNACE_PROGRESS ? " " + furnaceProgress.waitingFor() : ""));
+                    + (step == Step.VERIFY_FURNACE_PROGRESS ? " " + furnaceProgress.waitingFor()
+                    : step == Step.VERIFY_FUEL_CHOICE ? " " + fuelChoice.waitingFor() : ""));
             if (step == Step.CONFIGURE_WORLD) {
                 var uuid = mc.player.getUUID();
                 mc.getSingleplayerServer().execute(() -> {
@@ -456,6 +459,9 @@ public final class InventoryClientSmoke {
                 advance(Step.VERIFY_FURNACE_PROGRESS);
             } else if (step == Step.VERIFY_FURNACE_PROGRESS) {
                 if (!furnaceProgress.tick(mc)) return;
+                advance(Step.VERIFY_FUEL_CHOICE);
+            } else if (step == Step.VERIFY_FUEL_CHOICE) {
+                if (!fuelChoice.tick(mc)) return;
                 advance(Step.VERIFY_PROCESSING_STATIONS);
             } else if (step == Step.VERIFY_PROCESSING_STATIONS) {
                 if (!processingStations.tick(mc)) return;
@@ -494,6 +500,7 @@ public final class InventoryClientSmoke {
     @SubscribeEvent public static void frameRendered(RenderFrameEvent.Post event) {
         if (step == Step.VERIFY_FEEDBACK_TOAST && !Minecraft.getInstance().options.hideGui) feedbackToast.rendered();
         if (step == Step.VERIFY_FURNACE_PROGRESS && !Minecraft.getInstance().options.hideGui) furnaceProgress.rendered();
+        if (step == Step.VERIFY_FUEL_CHOICE && !Minecraft.getInstance().options.hideGui) fuelChoice.rendered();
         if (step == Step.VERIFY_STATION_TABS && !Minecraft.getInstance().options.hideGui) stationTabs.rendered();
     }
     private static void advance(Step next) {

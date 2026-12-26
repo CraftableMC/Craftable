@@ -14,6 +14,7 @@ import static org.craftablemc.craftable.workstation.WorkstationCapability.CAMPFI
 import static org.craftablemc.craftable.workstation.WorkstationCapability.FURNACE;
 
 import java.util.ArrayList;
+import java.util.Map;
 import java.util.TreeMap;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.Item;
@@ -27,6 +28,7 @@ import org.craftablemc.craftable.planner.CraftRequest;
 import org.craftablemc.craftable.planner.PlanView;
 import org.craftablemc.craftable.recipe.CraftingRecipes;
 import org.craftablemc.craftable.recipe.PlanningInput;
+import org.lwjgl.glfw.GLFW;
 
 /** 用真实配方对照整单清单、图中批量和每条支线，折叠或补料不能改变它们的归属。
  * Check graph batches and branch counts against actual plans, including folding and restocking. */
@@ -149,17 +151,32 @@ final class GraphFlowScenario {
         var selected = new ArrayList<String>();
         var graph = new PlanGraphWidget(0, 0, 320, 180, selected::addAll);
         var sword = blastRoutes(input, "iron_sword");
+        var fuelTargets = new ArrayList<CraftRequest.InputKey>();
+        graph.fuelSelector((paths, recipe) -> paths.forEach(path -> fuelTargets.add(CraftRequest.InputKey.fuel(path, recipe))));
         var iron = new ItemStack(Items.RAW_IRON, 2);
         var stick = new ItemStack(Items.STICK);
         var missing = plan(input, sword, MISSING_FUEL, iron, stick);
         show(graph, missing, "sword-missing");
         var flame = placeholder(graph, item(graph, Items.IRON_INGOT), 2);
+        // 合并的铁锭格须把火苗指回实际烧炼路径，不能转去选铁剑或燃料本身的配方。
+        // A grouped ingot's flame must edit the smelting paths, not the sword or the fuel's production route.
+        var expected = missing.nodes().stream().filter(n -> (n.reference().isEmpty() || n.toProduce() > 0)
+                        && sword.selections().containsKey(n.path()))
+                .map(n -> CraftRequest.InputKey.fuel(n.path(), sword.selections().get(n.path()))).toList();
         graph.onClick(graph.x(flame) + 8, graph.y(flame) + 8, 0);
+        require(!expected.isEmpty() && fuelTargets.size() == expected.size() && fuelTargets.containsAll(expected),
+                "The shared flame targeted " + fuelTargets + " instead of " + expected);
+        fuelTargets.clear();
+        require(graph.keyPressed(GLFW.GLFW_KEY_ENTER, 0, 0) && graph.keyPressed(GLFW.GLFW_KEY_F, 0, 0)
+                        && fuelTargets.size() == 2 * expected.size()
+                        && expected.stream().allMatch(key -> java.util.Collections.frequency(fuelTargets, key) == 2),
+                "Flame keyboard actions changed their bound recipe or paths");
+        fuelTargets.clear();
         var hint = graph.tooltip(flame);
         require(flame.icon().isEmpty() && selected.isEmpty() && hint.contains(text("heat_supply", 2))
                         && hint.contains(text("coal_example", 1L))
                         && missing.consumed().isEmpty() && missing.surplus().isEmpty(),
-                "Fuel hint charged stock, offered a route or lost the two-item illustration: " + hint);
+                "Fuel hint charged stock, opened a production route or lost the two-item illustration: " + hint);
         GraphPresentationScenario.capture(graph, "flow-fuel-hint", flame.id);
         var supplied = plan(input, sword, CREATED, iron, stick, new ItemStack(Items.COAL));
         show(graph, supplied, "sword-coal");
@@ -180,7 +197,10 @@ final class GraphFlowScenario {
         var water = PotionContents.createItemStack(Items.POTION, Potions.WATER);
         var wart = new ItemStack(Items.NETHER_WART);
         show(graph, plan(input, brew, MISSING_FUEL, water, wart), "brew-missing");
-        require(placeholder(graph, root(graph), 1).icon().is(Items.BLAZE_POWDER), "Brewing showed a generic flame");
+        var powder = placeholder(graph, root(graph), 1);
+        graph.onClick(graph.x(powder) + 8, graph.y(powder) + 8, 0);
+        require(powder.icon().is(Items.BLAZE_POWDER) && fuelTargets.isEmpty() && selected.isEmpty(),
+                "Brewing showed a generic flame or offered a replacement for fixed blaze powder");
         var brewed = plan(input, brew, CREATED, water, wart, new ItemStack(Items.BLAZE_POWDER));
         show(graph, brewed, "brew-paid");
         require(root(graph).fuelFrom(item(graph, Items.BLAZE_POWDER)) == 1 && count(brewed.consumed(), Items.BLAZE_POWDER) == 1
@@ -205,6 +225,26 @@ final class GraphFlowScenario {
         var collect = CraftRequest.one(CraftingRecipes.DRY_SPONGE_WITH_WATER);
         var wet = new ItemStack(Items.WET_SPONGE);
         var bucket = new ItemStack(Items.BUCKET);
+        // 缺海绵时也按实际添火次序解释两批。熔岩桶既供热又接第一桶水，余火只需另一个空桶。
+        // Even without sponges, one lava bucket heats both runs and collects the first output. Only one empty bucket follows.
+        var lava = new CraftRequest(collect.recipe(), 2, false, false, collect.policy(), Map.of(),
+                Map.of(CraftRequest.InputKey.fuel("0", collect.recipe()), id("lava_bucket")));
+        var water = plan(input, lava, MISSING_INGREDIENTS, new ItemStack(Items.LAVA_BUCKET), bucket);
+        graph.show(water);
+        require(item(graph, Items.LAVA_BUCKET).icon().getCount() == 1 && item(graph, Items.BUCKET).icon().getCount() == 1
+                && graph.items().stream().noneMatch(Cell::fuelPlaceholder) && water.consumed().isEmpty(),
+                "Water collection charged the second run for another heat source");
+        // 选择木炭后煤炭只能作为燃料，不能代替木炭短路这条说明链。
+        // Once charcoal is selected, existing coal can fuel it but cannot silently satisfy the torch's OR input.
+        var torch = input.find(id("torch"));
+        var path = "0." + torch.requirements().stream().filter(r -> r.ingredient().test(new ItemStack(Items.CHARCOAL)))
+                .findFirst().orElseThrow().slot();
+        var preferred = new CraftRequest(torch.id(), 1, false, false, collect.policy(), Map.of(path, charcoal.id()),
+                Map.of(CraftRequest.InputKey.fuel(path, charcoal.id()), id("coal")));
+        var torchView = plan(input, preferred, MISSING_INGREDIENTS, new ItemStack(Items.COAL));
+        graph.show(torchView);
+        require(item(graph, Items.CHARCOAL).station == FURNACE && !item(graph, Items.COAL).explanation
+                && torchView.consumed().isEmpty(), "Existing coal erased the chosen charcoal step");
         show(graph, plan(input, collect, MISSING_FUEL, wet, bucket), "sponge-missing");
         placeholder(graph, root(graph), 1);
         show(graph, plan(input, collect, CREATED, wet, bucket, new ItemStack(Items.COAL)), "sponge-coal");

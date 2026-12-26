@@ -1,8 +1,13 @@
 package org.craftablemc.craftable.client;
 
+import static org.craftablemc.craftable.client.GraphStationScenario.count;
+import static org.craftablemc.craftable.client.PlanningClientFixture.*;
+import static org.craftablemc.craftable.client.RecipeChoiceChecks.press;
+
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.gui.screens.DisconnectedScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
@@ -13,7 +18,9 @@ import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
 import net.minecraft.network.protocol.game.ServerboundRecipeBookChangeSettingsPacket;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.inventory.RecipeBookType;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.RecipeType;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -30,13 +37,19 @@ import org.craftablemc.craftable.client.recipebook.RecipeBookInputHandler;
 import org.craftablemc.craftable.client.recipebook.RecipeBookProjection;
 import org.craftablemc.craftable.client.recipebook.RecipeButtonTargetResolver;
 import org.craftablemc.craftable.network.CraftingDetailPayloads.BrowseLease;
+import org.craftablemc.craftable.network.CraftingDetailPayloads.PreviewResponse;
 import org.craftablemc.craftable.network.CreateRecipeResultPayload;
+import org.craftablemc.craftable.planner.CraftRequest;
+import org.craftablemc.craftable.planner.PlanView;
+import org.craftablemc.craftable.workstation.WorkstationCapability;
+import org.lwjgl.glfw.GLFW;
 
 /** 首次可操作时立即打开背包，直接观察两次真实入服，不能等待目录就绪后才开始取样。
  * Open inventory at first control on both real logins. Waiting for catalog readiness first would hide regressions. */
 @EventBusSubscriber(modid = Craftable.MOD_ID, value = Dist.CLIENT)
 public final class RemoteClientSmoke {
-    private enum Step { TITLE, JOIN, TABLE_MENU, PREVIEW, HOVER, DELIVERY, DONE }
+    private enum Step { TITLE, JOIN, TABLE_MENU, PREVIEW, HOVER, DELIVERY,
+        SMELT_STOCK, SMELT_ROOT, PICK_COAL, SMELT_CONFIRM, SMELT_DELIVERY, DONE }
     private static Step step = Step.TITLE;
     private static final ResourceLocation PLANKS = ResourceLocation.withDefaultNamespace("stick");
     private static final ResourceLocation BAMBOO = ResourceLocation.withDefaultNamespace("stick_from_bamboo_item");
@@ -63,10 +76,12 @@ public final class RemoteClientSmoke {
     private static final class Replies extends ChannelInboundHandlerAdapter {
         private volatile CraftingResultCode code;
         private volatile BrowseLease lease;
+        private volatile PlanView reviewed;
         @Override public void channelRead(ChannelHandlerContext context, Object message) throws Exception {
             if (message instanceof ClientboundCustomPayloadPacket packet) {
                 if (packet.payload() instanceof CreateRecipeResultPayload result) code = result.resultCode();
                 if (packet.payload() instanceof BrowseLease update) lease = update;
+                if (packet.payload() instanceof PreviewResponse preview) reviewed = preview.draft().view();
             }
             super.channelRead(context, message);
         }
@@ -191,15 +206,81 @@ public final class RemoteClientSmoke {
                         step = Step.PREVIEW;
                         return;
                     }
-                    step = ++visits == 2 ? Step.DONE : Step.TITLE;
+                    if (++visits == 2) {
+                        step = Step.SMELT_STOCK;
+                        return;
+                    }
+                    step = Step.TITLE;
                     mc.level.disconnect();
                     mc.disconnect(new TitleScreen());
-                    if (step == Step.DONE) {
-                        if (!readyAtControl) throw new AssertionError("Catalog missed first control or was rebuilt on login");
-                        ClientTestRun.pass();
-                        mc.options.pauseOnLostFocus = pauseOnLostFocus;
-                        mc.stop();
+                }
+                case SMELT_STOCK -> {
+                    var stock = ClientBrowsePlanner.fuelStock(WorkstationCapability.FURNACE);
+                    if (stock == null || stock.getOrDefault(Items.COAL, 0) != 1 || stock.getOrDefault(Items.OAK_PLANKS, 0) != 1
+                            || (ClientBrowsePlanner.availableWorkstations() & WorkstationCapability.FURNACE.bit()) == 0) return;
+                    recipe = mc.level.getRecipeManager().getAllRecipesFor(RecipeType.SMELTING).stream()
+                            .filter(r -> r.value().getResultItem(mc.level.registryAccess()).is(Items.STONE)
+                                    && r.value().getIngredients().getFirst().test(new ItemStack(Items.COBBLESTONE)))
+                            .findFirst().orElseThrow().id();
+                    CraftingPlanOverlay.open(mc.screen, recipe, false);
+                    require(CraftingPlanOverlay.active(), "Remote stone preview did not open");
+                    step = Step.SMELT_ROOT;
+                }
+                case SMELT_ROOT, PICK_COAL, SMELT_CONFIRM -> {
+                    if (!ClientBrowsePlanner.ready() || draft() == null) return;
+                    var view = draft().view();
+                    require(view.code() == CraftingResultCode.CREATED, "Remote stone preview failed: " + view.code());
+                    if (step == Step.SMELT_ROOT) {
+                        clickNode(Items.STONE);
+                        step = Step.PICK_COAL;
+                    } else if (step == Step.PICK_COAL) {
+                        var page = overlay().choicePage();
+                        int index = RecipeChoiceChecks.ids(page).indexOf(recipe);
+                        require(page.visible && index >= 0, "Missing remote stone recipe");
+                        RecipeChoiceChecks.reveal(page, index);
+                        press(page.fuelBounds(index));
+                        require(page.fuelPicker() != null, "Fuel click selected the entire recipe");
+                        press(page.fuelPicker().bounds(Items.COAL));
+                        require(page.fuelPicker() == null && page.visible, "Coal was not selected");
+                        key(GLFW.GLFW_KEY_ESCAPE, 0);
+                        step = Step.SMELT_CONFIRM;
+                    } else {
+                        var request = (CraftRequest) field(overlay(), "intent");
+                        require(ResourceLocation.withDefaultNamespace("coal").equals(request.fuel("0", recipe)),
+                                "Preview forgot explicit coal selection");
+                        checkSmeltingBill(view);
+                        var create = (Button) field(overlay(), "create");
+                        require(create.active, "Remote coal route cannot be submitted");
+                        reply.code = null;
+                        reply.reviewed = null;
+                        pressed = System.nanoTime();
+                        press(create.getRectangle());
+                        step = Step.SMELT_DELIVERY;
                     }
+                }
+                case SMELT_DELIVERY -> {
+                    // 分开核对客户端预览、专服实际回传的清单和最终库存，防止只在本地看似生效。
+                    // Check the local draft, server review on the wire and settled inventory independently.
+                    if (reply.reviewed != null) checkSmeltingBill(reply.reviewed);
+                    if (reply.code != null && reply.code != CraftingResultCode.CREATED)
+                        throw new AssertionError("Remote coal confirmation failed: " + reply.code);
+                    if (System.nanoTime() - pressed > 20_000_000_000L)
+                        throw new AssertionError("No remote coal delivery, reply=" + reply.code + ", review=" + reply.reviewed);
+                    var inventory = mc.player.getInventory();
+                    if (reply.code == null || inventory.countItem(Items.STONE) == 0) return;
+                    require(reply.reviewed != null && inventory.countItem(Items.STONE) == 1 && inventory.countItem(Items.STICK) == 9
+                                    && inventory.countItem(Items.OAK_PLANKS) == 1 && inventory.countItem(Items.COAL) == 0
+                                    && inventory.countItem(Items.COBBLESTONE) == 0,
+                            "Incorrect delivery or competing fuel spent on the remote route");
+                    Craftable.LOGGER.warn("REMOTE_CLIENT smelt delivered reviewed=1cobblestone+1coal stone=1 planks=1 sticks=9");
+                    if (!readyAtControl || ClientBrowsePlanner.catalogBuilds() != visits)
+                        throw new AssertionError("Catalog missed first control or was rebuilt on login");
+                    step = Step.DONE;
+                    mc.level.disconnect();
+                    mc.disconnect(new TitleScreen());
+                    ClientTestRun.pass();
+                    mc.options.pauseOnLostFocus = pauseOnLostFocus;
+                    mc.stop();
                 }
                 default -> {}
             }
@@ -212,5 +293,12 @@ public final class RemoteClientSmoke {
             mc.options.pauseOnLostFocus = pauseOnLostFocus;
             mc.stop();
         }
+    }
+
+    private static void checkSmeltingBill(PlanView view) {
+        var inputs = view.consumed();
+        require(view.code() == CraftingResultCode.CREATED && inputs.size() == 2
+                        && count(inputs, Items.COBBLESTONE) == 1 && count(inputs, Items.COAL) == 1,
+                "Expected cobblestone and pinned coal: " + view.code() + " " + inputs);
     }
 }

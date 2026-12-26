@@ -11,6 +11,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
 import org.craftablemc.craftable.api.CraftingResultCode;
@@ -28,7 +29,8 @@ final class RecipeChoiceCard {
     static final int MIN_HEIGHT = RecipeCardDiagram.HEIGHT + 6, MIN_WIDTH = RecipeCardDiagram.WIDTH + 30;
     private boolean skipped;
     private final PlanView.Candidate candidate;
-    @Nullable private final RecipeCardPattern pattern;
+    @Nullable private RecipeCardPattern pattern;
+    private long lastFrame = -1;
     @Nullable private final WorkstationCapability station;
     private final ItemStack output;
 
@@ -42,6 +44,21 @@ final class RecipeChoiceCard {
     PlanView.Candidate candidate() { return candidate; }
     @Nullable RecipeCardPattern pattern() { return pattern; }
     @Nullable WorkstationCapability station() { return station; }
+
+    void selectFuel(@Nullable ResourceLocation id) {
+        if (pattern == null || !pattern.selectableFuel()) return;
+        var item = id == null ? null : BuiltInRegistries.ITEM.getOptional(id).orElse(null);
+        if (item != pattern.selectedFuel()) pattern = new RecipeCardPattern(pattern.step(), item);
+    }
+
+    @Nullable ScreenRectangle fuelBounds(ScreenRectangle box) {
+        if (pattern == null || !pattern.step().requiresFuel()) return null;
+        var area = diagramBounds(box);
+        // 接水的两种桶会改变燃料格的位置。点击跟随上次实际绘制，不重新取一帧。
+        // The two bucket layouts move the fuel slot. Click what was drawn, even across a rotation boundary.
+        return RecipeCardDiagram.fuelBounds(pattern, area.left(), area.top(),
+                lastFrame < 0 ? Minecraft.getInstance().level.getGameTime() / 30 : lastFrame);
+    }
 
     // 已有成品能满足中间需求。整链可完成，不代表这张卡上的做法已解锁或能执行。
     // Stock can satisfy an intermediate demand. A successful chain need not run or unlock this specific recipe.
@@ -108,13 +125,17 @@ final class RecipeChoiceCard {
         lines.add(text("item_count", output.getCount(), output.getHoverName()));
         lines.addAll(tooltip(verdict));
         if (pattern == null) return lines;
-        lines.addAll(inputLines(pattern.ingredients()));
+        // 指定熔岩桶后只有一个投入同时供热和接水。旁白也不能再把两种桶念作任选的原料。
+        // A pinned lava bucket does both jobs. Narration must not offer a second choice of container.
+        lines.addAll(inputLines(pattern.collectsWater() && pattern.selectedFuel() != null
+                ? List.of(pattern.ingredients().getFirst()) : pattern.ingredients()));
         if (!pattern.byproduct().isEmpty())
             lines.add(text(pattern.collectsWater() ? "byproduct" : "remainder").copy().append(" ").append(pattern.byproduct().getHoverName()));
         var cost = pattern.cost();
         if (cost != null) {
             lines.addAll(cost.timeTooltip());
-            if (pattern.collectsWater()) lines.add(text("bucket_fuel"));
+            if (pattern.selectedFuel() != null) lines.addAll(cost.fuelTooltip(0));
+            else if (pattern.collectsWater()) lines.add(text("bucket_fuel"));
             else lines.add(text(pattern.cooking().requiresFuel() ? "needs_fuel" : "no_fuel"));
         }
         return lines;
@@ -124,6 +145,11 @@ final class RecipeChoiceCard {
         var lines = new ArrayList<Component>();
         lines.add(method());
         lines.addAll(summary(verdict, environment(station)));
+        if (pattern != null && pattern.selectableFuel()) {
+            if (pattern.selectedFuel() != null)
+                lines.add(text("fuel_name", new ItemStack(pattern.selectedFuel()).getHoverName()));
+            lines.add(text("fuel_shortcut"));
+        }
         return lines;
     }
 
@@ -186,7 +212,8 @@ final class RecipeChoiceCard {
             WorkstationIcon.forStation(station).draw(g, x + 4, y + 3, status == StationStatus.ABSENT, 0x9ec6c6c6);
             stationHover = mx >= x + 3 && mx < x + 21 && my >= y + 2 && my < y + 20;
         }
-        var hover = RecipeCardDiagram.draw(g, area.left(), area.top(), output, pattern, mx, my,
+        lastFrame = Minecraft.getInstance().level.getGameTime() / 30;
+        var hover = RecipeCardDiagram.draw(g, area.left(), area.top(), output, pattern, lastFrame, mx, my,
                 outputState(verdict, status), this::method, () -> summary(verdict, status));
         if (pattern == null) {
             var font = Minecraft.getInstance().font;

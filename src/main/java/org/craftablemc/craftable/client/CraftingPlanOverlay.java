@@ -162,6 +162,12 @@ public final class CraftingPlanOverlay extends Screen {
         int canvasHeight = Math.max(30, height - 76);
         if (graph == null) graph = new PlanGraphWidget(14, 14, available, canvasHeight, this::choose);
         else graph.resize(available, canvasHeight);
+        graph.fuelSelector((paths, recipe) -> {
+            if (dirty || draft == null || pending == Work.CONFIRM) return;
+            choose(paths);
+            choicePage.requestFuel(recipe);
+        });
+        choicePage.fuelActions(this::selectedFuel, this::applyFuel);
         addRenderableWidget(graph);
         stations.resize(graph.getX(), graph.getRight());
         graph.editing(choicePath);
@@ -216,6 +222,11 @@ public final class CraftingPlanOverlay extends Screen {
             if (!stacks.isEmpty()) target = stacks.getFirst().getHoverName();
             break;
         }
+        int batches = 0;
+        if (selectedPaths.contains("0")) batches = intent.batches();
+        else if (view != null) for (var op : view.operations())
+            if (selectedPaths.contains(op.path())) batches++;
+        choicePage.fuelBatches(batches, selectedPaths.contains("0"));
         choicePage.target(target, selected);
     }
 
@@ -225,11 +236,59 @@ public final class CraftingPlanOverlay extends Screen {
 
     private CraftRequest candidateIntent(ResourceLocation recipe) {
         if (selectedPaths.contains("0"))
-            return new CraftRequest(recipe, intent.batches(), intent.partial(), intent.allowDrops(), intent.policy(), Map.of());
+            return recipe.equals(intent.recipe()) ? intent
+                    : new CraftRequest(recipe, intent.batches(), intent.partial(), intent.allowDrops(), intent.policy(), Map.of());
         var pins = new TreeMap<>(intent.selections());
-        pins.keySet().removeIf(this::affected);
-        selectedPaths.forEach(path -> pins.put(path, recipe));
-        return new CraftRequest(intent.recipe(), intent.batches(), intent.partial(), intent.allowDrops(), intent.policy(), pins);
+        var inputs = new java.util.HashMap<>(intent.inputs());
+        for (var path : selectedPaths) {
+            if (recipe.equals(pins.get(path))) continue;
+            pins.keySet().removeIf(p -> p.startsWith(path + "."));
+            inputs.keySet().removeIf(k -> k.path().equals(path) || k.path().startsWith(path + "."));
+            pins.put(path, recipe);
+        }
+        return new CraftRequest(intent.recipe(), intent.batches(), intent.partial(), intent.allowDrops(), intent.policy(), pins, inputs);
+    }
+
+    @javax.annotation.Nullable
+    private ResourceLocation selectedFuel(ResourceLocation recipe) {
+        return choicePath.isEmpty() ? null : intent.fuel(choicePath, recipe);
+    }
+
+    // 燃料跟随实际生产路径。固定祖先做法后才能解释下一级槽号，恢复燃料自动时不改做法。
+    // Bind ancestors before interpreting a child slot. Resetting fuel alone leaves the chosen recipes intact.
+    private boolean applyFuel(PlanView.Candidate candidate, @javax.annotation.Nullable ResourceLocation item) {
+        if (!editable() || displayedView == null || candidate.rejection() == CraftingResultCode.UNSUPPORTED_RECIPE
+                || !choicePage.hasCandidate(candidate.recipe()))
+            return false;
+        try {
+            var recipe = candidate.recipe();
+            var next = item == null ? intent : candidateIntent(recipe);
+            var pins = new TreeMap<>(next.selections());
+            var inputs = new java.util.HashMap<>(next.inputs());
+            for (var path : selectedPaths) {
+                var key = CraftRequest.InputKey.fuel(path, recipe);
+                if (item == null) {
+                    inputs.remove(key);
+                    continue;
+                }
+                for (int dot = path.indexOf('.', 2); dot >= 0; dot = path.indexOf('.', dot + 1)) {
+                    String parent = path.substring(0, dot);
+                    var node = displayedView.nodes().stream().filter(n -> n.path().equals(parent)).findFirst();
+                    if (node.isEmpty() || node.get().recipes().size() != 1) return false;
+                    var owner = node.get().recipes().getFirst();
+                    var previous = pins.put(parent, owner);
+                    if (previous != null && !previous.equals(owner)) return false;
+                }
+                inputs.put(key, item);
+            }
+            var updated = new CraftRequest(next.recipe(), next.batches(), next.partial(), next.allowDrops(),
+                    next.policy(), pins, inputs);
+            if (!updated.equals(intent)) edit(updated);
+            return true;
+        } catch (IllegalArgumentException limit) {
+            choicePage.report(text("selection_limit"));
+            return false;
+        }
     }
 
     // 同一槽位可连续改选，换代只撤销旧计划。换节点或资源失效后，必须等新的候选投影。
@@ -255,12 +314,15 @@ public final class CraftingPlanOverlay extends Screen {
     private CraftRequest unpinned() {
         var pins = new TreeMap<>(intent.selections());
         pins.keySet().removeIf(this::affected);
-        return new CraftRequest(intent.recipe(), intent.batches(), intent.partial(), intent.allowDrops(), intent.policy(), pins);
+        var inputs = new java.util.HashMap<>(intent.inputs());
+        inputs.keySet().removeIf(key -> affected(key.path()));
+        return new CraftRequest(intent.recipe(), intent.batches(), intent.partial(), intent.allowDrops(), intent.policy(), pins, inputs);
     }
 
     private void edit(CraftRequest next) {
         notice = Component.empty();
         singleRoute = List.of();
+        candidateStates.clear();
         change(next, true);
         choiceReady = true;
         updateChoiceTarget(displayedView);
@@ -302,6 +364,7 @@ public final class CraftingPlanOverlay extends Screen {
      * English: Replace display intent and retire its review evidence without replenishing scheduler search budgets.
      * Sent authorization/confirmation may finish, but an old generation cannot continue automatic execution. */
     private void change(CraftRequest next, boolean resetMaximum) {
+        if (resetMaximum || !intent.equals(next)) graph.pending(true);
         intent = next;
         generation++;
         dirty = true;
@@ -546,9 +609,10 @@ public final class CraftingPlanOverlay extends Screen {
                 self.choicePage.show(self.draft.choices());
                 self.choiceReady = true;
             } else {
-                // 旧路径失效时连同下游指定一起撤销，再按剩余意图重算。
-                // Drop obsolete pins and their descendants before replanning the remaining intent.
-                self.intent = self.unpinned();
+                // 现货暂时跳过祖先步骤时保留绑定。旧浮窗不能写入复用同一槽号的新步骤。
+                // Keep a bound path across inventory skips. Never retarget the old popup to a reused slot.
+                if (self.intent.inputs().keySet().stream().noneMatch(key -> self.affected(key.path())))
+                    self.intent = self.unpinned();
                 self.maximum = null;
                 self.singleRoute = List.of();
                 self.onClose();
@@ -563,7 +627,12 @@ public final class CraftingPlanOverlay extends Screen {
         if (self.intent.batches() == 1 && self.singleRoute.isEmpty()) self.singleRoute = route;
         self.routeChanged = !self.singleRoute.isEmpty() && !self.singleRoute.equals(route)
                 || payload.draft().view().nodes().stream().anyMatch(n -> n.recipes().size() > 1);
-        self.graph.show(self.draft.view(), self.displayedAlternativeGroups);
+        var pins = new TreeMap<String, ResourceLocation>();
+        self.intent.inputs().forEach((key, item) -> {
+            if (key.role() == CraftRequest.Role.FUEL) pins.put(key.path(), item);
+        });
+        self.graph.show(self.draft.view(), self.displayedAlternativeGroups, pins);
+        self.graph.pending(false);
         if (self.pane == Pane.CHOICES && self.press == Press.NONE) self.graph.reveal(self.choicePath);
         self.slider.syncValue();
         self.rebuildRows();
@@ -638,7 +707,7 @@ public final class CraftingPlanOverlay extends Screen {
         if (personalPolicy == next && intent.allowDrops() == allowDrops) return false;
         personalPolicy = next;
         candidateStates.clear();
-        change(new CraftRequest(intent.recipe(), intent.batches(), false, allowDrops, next, intent.selections()), true);
+        change(new CraftRequest(intent.recipe(), intent.batches(), false, allowDrops, next, intent.selections(), intent.inputs()), true);
         return true;
     }
 
@@ -690,7 +759,13 @@ public final class CraftingPlanOverlay extends Screen {
             addRows("drops", drops);
             rows.add(text("drop_warning"));
         }
-        shortfalls = view.missing().stream().map(CraftingPlanOverlay::shortfall).toList();
+        var deficits = new ArrayList<Component>();
+        view.missing().forEach(missing -> deficits.add(shortfall(missing)));
+        for (var node : view.nodes()) if (node.fuel() != null) {
+            var missing = node.fuel().shortage();
+            if (!missing.isEmpty()) deficits.add(text("missing", missing.getCount(), missing.getHoverName()));
+        }
+        shortfalls = List.copyOf(deficits);
         rows.addAll(shortfalls);
         // 中文：仅视图/尺寸变化时换行，不逐帧处理屏外行，让大有序计划滚动保持低成本。
         // Wrap only when the view/size changes, not for every offscreen row on
@@ -821,7 +896,8 @@ public final class CraftingPlanOverlay extends Screen {
             status = Component.translatable("message.craftable.create.furnace_queued");
         else if (draft.view().code() == CraftingResultCode.PARTIAL_CREATED)
             status = text("partial_delivery", items(draft.view().primary()));
-        else if (draft.view().code() == CraftingResultCode.MISSING_INGREDIENTS && !shortfalls.isEmpty())
+        else if ((draft.view().code() == CraftingResultCode.MISSING_INGREDIENTS
+                || draft.view().code() == CraftingResultCode.MISSING_FUEL) && !shortfalls.isEmpty())
             status = shortfalls.size() == 1 ? shortfalls.getFirst() : shortfalls.getFirst().copy().append("…");
         else if (draft.view().code() != CraftingResultCode.CREATED && draft.view().code() != CraftingResultCode.PARTIAL_CREATED)
             status = Component.translatable("reason.craftable." + draft.view().code().name().toLowerCase(java.util.Locale.ROOT));
@@ -1030,7 +1106,14 @@ public final class CraftingPlanOverlay extends Screen {
     }
 
     @Override public boolean keyPressed(int key, int scan, int modifiers) {
-        if (key == 256) { onClose(); return true; }
+        if (key == 256) {
+            if (pane != Pane.CHOICES || !choicePage.backFromFuel()) onClose();
+            return true;
+        }
+        if (pane == Pane.GRAPH && key == GLFW.GLFW_KEY_F && graph.openHoveredFuel()) {
+            focusPane();
+            return true;
+        }
         if (graph.visible && (key == GLFW.GLFW_KEY_0 || key == GLFW.GLFW_KEY_KP_0)
                 && ((modifiers & GLFW.GLFW_MOD_CONTROL) != 0 || control.getAsBoolean())) {
             graph.resetView();

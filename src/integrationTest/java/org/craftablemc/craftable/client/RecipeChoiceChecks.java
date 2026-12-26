@@ -53,6 +53,13 @@ final class RecipeChoiceChecks {
                         && page.tabBounds(WorkstationCapability.BLAST_FURNACE) == null && page.cardBounds(0) == null
                         && page.selected(blast.recipe()),
                 "An empty filter must retain All and hide confirmed absent methods");
+        // 筛选只影响浏览。旧链仍可指向这个做法，燃料快捷入口不能偷偷换到可见的另一行。
+        // The filter changes browsing only. A shortcut from the old graph must not retarget a visible row.
+        page.requestFuel(blast.recipe());
+        require(page.fuelPicker() != null && page.fuelPicker().recipe().equals(blast.recipe())
+                        && page.hasCandidate(blast.recipe()) && page.backFromFuel()
+                        && page.currentOnly() && page.cards().isEmpty() && page.selected(blast.recipe()),
+                "A graph fuel shortcut lost the hidden station or changed the environment filter");
         page.onClick(toggle.left() + 2, toggle.top() + 2, 0);
         require(ids(page).equals(List.of(blast.recipe())) && page.badge().isEmpty() && page.selected(blast.recipe()),
                 "Filtering discarded the hidden selection");

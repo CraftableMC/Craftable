@@ -45,6 +45,7 @@ final class RecipeCardScenario {
         checkGrids();
         checkCooking();
         checkProcessing();
+        checkFuelPicker();
         checkRenderedSlots();
     }
 
@@ -221,7 +222,8 @@ final class RecipeCardScenario {
         var fuel = row(g, STEP, new RecipeChoiceCard(iron), null, 27, 46);
         var cost = pattern(iron, WorkstationCapability.FURNACE).cost();
         long frame = mc.level.getGameTime() / 30;
-        require(ItemStack.matches(fuel.stack(), cost.fuel(frame)) && fuel.lines().equals(cost.fuelTooltip(frame)),
+        require(ItemStack.matches(fuel.stack(), cost.fuel(frame)) && fuel.lines().containsAll(cost.fuelTooltip(frame))
+                        && fuel.lines().contains(CraftingPlanOverlay.text("fuel_shortcut")),
                 "Fuel hover uses a different sample from the slot");
         var sponge = new PlanView.Candidate(CraftingRecipes.DRY_SPONGE_WITH_WATER, new ItemStack(Items.SPONGE), 1, null);
         var water = row(g, 2 * STEP, new RecipeChoiceCard(sponge), null, 135, 28);
@@ -440,6 +442,105 @@ final class RecipeCardScenario {
         var potionOutput = lingering.value().getResultItem(Minecraft.getInstance().level.registryAccess());
         var dragon = pattern(new PlanView.Candidate(lingering.id(), potionOutput, 1, null), WorkstationCapability.BREWING_STAND);
         require(dragon.byproduct().is(Items.GLASS_BOTTLE) && !dragon.collectsWater(), "Missing dragon's breath bottle return");
+    }
+
+    // 此处只核对燃料选择和配方选择的边界。真实扣料另由游戏中的请求和确认覆盖。
+    // Exercise the boundary between selecting a fuel and a recipe. Live requests cover actual debits.
+    private static void checkFuelPicker() {
+        var smelt = candidate("iron_ingot_from_smelting_raw_iron", 1);
+        var blast = candidate("iron_ingot_from_blasting_raw_iron", 1);
+        var choices = new PlanView.Choices(List.of(smelt, blast), false);
+        var fuels = new java.util.HashMap<ResourceLocation, ResourceLocation>();
+        var page = new RecipeChoicePage(c -> { throw new AssertionError("Fuel slot also selected its row"); },
+                java.util.Map.of(), () -> { throw new AssertionError("Fuel reset touched recipe choices"); });
+        page.fuelActions(fuels::get, (candidate, item) -> {
+            if (item == null) fuels.remove(candidate.recipe());
+            else fuels.put(candidate.recipe(), item);
+            return true;
+        });
+        page.resize(320, 240);
+        page.open();
+        page.fuelBatches(3, true);
+        page.target(smelt.output().getHoverName(), java.util.Set.of(smelt.recipe()));
+        page.show(choices);
+        var slot = page.fuelBounds(RecipeChoiceChecks.ids(page).indexOf(blast.recipe()));
+        page.onClick(slot.left() + 1, slot.top() + 1, 0);
+        var picker = page.fuelPicker();
+        require(picker != null && picker.recipe().equals(blast.recipe()) && picker.nextBounds() != null,
+                "Unselected fuel slot lost its own station, or fuel paging is unavailable");
+        page.keyPressed(GLFW.GLFW_KEY_END, 0, 0);
+        var focused = picker.narration();
+        // 同一目标的续租不替换键盘下的选项，取消后下一轮候选也不能重新打开燃料层。
+        // Keep focus through renewal. After cancel, a late candidate refresh must not reopen the picker.
+        page.invalidate();
+        page.target(smelt.output().getHoverName(), java.util.Set.of(smelt.recipe()));
+        page.show(choices);
+        require(page.fuelPicker() == picker && picker.narration().equals(focused),
+                "Renewal replaced the focused option for the same candidate");
+        page.resize(320, 190);
+        require(picker.nextBounds() == null && picker.narration().equals(focused)
+                        && picker.bounds(null) != null && focused.stream().noneMatch(c -> c.getString().contains("screen.craftable.")),
+                "Narrow fuel page lost the item under keyboard focus, Auto or the method hint");
+        require(page.backFromFuel() && page.fuelPicker() == null && page.selected(smelt.recipe()) && fuels.isEmpty(),
+                "Browsing another station changed the selected method or fuel");
+        page.show(choices);
+        require(page.fuelPicker() == null && page.hasCandidate(smelt.recipe()) && page.hasCandidate(blast.recipe()),
+                "Returning from fuel lost the choices or a late refresh reopened it");
+
+        page.open();
+        page.target(smelt.output().getHoverName(), java.util.Set.of(smelt.recipe()));
+        page.requestFuel(blast.recipe());
+        require(page.backFromFuel(), "Could not cancel a pending shortcut");
+        page.show(choices);
+        require(page.fuelPicker() == null && fuels.isEmpty(), "Late candidates reopened a cancelled shortcut");
+        page.open();
+        page.target(smelt.output().getHoverName(), java.util.Set.of(smelt.recipe()));
+        page.requestFuel(smelt.recipe());
+        require(page.fuelPicker() == null, "Graph shortcut reused an earlier projection");
+        page.fuelBatches(3, true);
+        page.show(choices);
+        picker = page.fuelPicker();
+        require(picker != null && picker.recipe().equals(smelt.recipe()), "The graph shortcut did not reach smelting");
+        while (picker.bounds(Items.STICK) == null && picker.nextBounds() != null) page.keyPressed(GLFW.GLFW_KEY_PAGE_DOWN, 0, 0);
+        slot = picker.bounds(Items.STICK);
+        require(slot != null, "A valid but missing fuel was hidden");
+        page.onClick(slot.left() + 1, slot.top() + 1, 0);
+        var stick = ResourceLocation.withDefaultNamespace("stick");
+        require(page.fuelPicker() == null && fuels.equals(java.util.Map.of(smelt.recipe(), stick)), "Fuel applied to the wrong recipe");
+        page.target(smelt.output().getHoverName(), java.util.Set.of(smelt.recipe()));
+        var cost = page.cards().getFirst().pattern().cost();
+        require(IntStream.range(0, 32).allMatch(i -> cost.fuel(i).is(Items.STICK) && cost.fuel(i).getCount() == 2),
+                "The pinned fuel still rotated or lost the single-run quantity");
+        page.keyPressed(GLFW.GLFW_KEY_F, 0, 0);
+        require(page.fuelPicker() != null && page.fuelPicker().narration().contains(CraftingPlanOverlay.text("fuel_estimate", 3, 6L)),
+                "F did not focus the pinned fuel or its batch estimate");
+        page.keyPressed(GLFW.GLFW_KEY_HOME, 0, 0);
+        page.keyPressed(GLFW.GLFW_KEY_ENTER, 0, 0);
+        require(fuels.isEmpty() && page.fuelPicker() == null, "Auto did not release only the fuel pin");
+        page.requestFuel(smelt.recipe());
+        page.invalidate();
+        page.show(new PlanView.Choices(List.of(blast), false));
+        require(page.fuelPicker() == null && !page.hasCandidate(smelt.recipe()) && fuels.isEmpty(),
+                "A removed candidate remained editable after refresh");
+
+        var sponge = new RecipeChoiceCard(new PlanView.Candidate(CraftingRecipes.DRY_SPONGE_WITH_WATER,
+                new ItemStack(Items.SPONGE), 1, null));
+        sponge.selectFuel(ResourceLocation.withDefaultNamespace("lava_bucket"));
+        require(IntStream.range(0, 2).allMatch(i -> sponge.pattern().fuel(i) == Fuel.LAVA_BUCKET
+                        && sponge.pattern().cost().fuel(i).is(Items.LAVA_BUCKET)),
+                "Pinned lava showed an extra bucket or another fuel");
+        sponge.selectFuel(stick);
+        require(IntStream.range(0, 2).allMatch(i -> sponge.pattern().input(1, 0, i).is(Items.BUCKET)
+                        && sponge.pattern().cost().fuel(i).is(Items.STICK)),
+                "Water collection stopped showing the empty bucket");
+        var brew = VanillaBrewingRecipe.recipes().getFirst();
+        var potion = new PlanView.Candidate(brew.id(), brew.value().getResultItem(Minecraft.getInstance().level.registryAccess()), 1, null);
+        page.open();
+        page.show(new PlanView.Choices(List.of(potion), false));
+        slot = page.fuelBounds(0);
+        page.onClick(slot.left() + 1, slot.top() + 1, 0);
+        page.keyPressed(GLFW.GLFW_KEY_F, 0, 0);
+        require(page.fuelPicker() == null, "A brewing stand offered alternative fuel");
     }
 
     private static RecipeCardPattern pattern(PlanView.Candidate candidate, WorkstationCapability station) {

@@ -5,6 +5,7 @@ import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
@@ -18,7 +19,7 @@ import static org.craftablemc.craftable.client.CraftingPlanOverlay.text;
 final class RecipeCardDiagram {
     static final int HEIGHT = 56;
     private static final int SLOT = 18, OUTPUT = 26, ARROW = 24, PLUS = 10;
-    private static final ResourceLocation TABLE = ResourceLocation.withDefaultNamespace("textures/gui/container/crafting_table.png");
+    static final ResourceLocation TABLE = ResourceLocation.withDefaultNamespace("textures/gui/container/crafting_table.png");
     static final ResourceLocation FLAME = ResourceLocation.withDefaultNamespace("container/furnace/lit_progress");
 
     /** 普通物品沿用原版提示。特定槽位的额外说明由页面接在物品提示之后。
@@ -41,7 +42,12 @@ final class RecipeCardDiagram {
     // Center smaller patterns in a three-slot area. A side product never shifts the output column.
     static final int WIDTH = 3 * SLOT + 6 + ARROW + 6 + OUTPUT + PLUS + SLOT;
 
-    static Hover draw(GuiGraphics g, int x, int y, ItemStack output, @Nullable RecipeCardPattern pattern,
+    static ScreenRectangle fuelBounds(RecipeCardPattern pattern, int x, int y, long frame) {
+        boolean separateBucket = pattern.collectsWater() && pattern.fuel(frame) == RecipeCardPattern.Fuel.HEAT;
+        return new ScreenRectangle(x + (separateBucket ? SLOT / 2 : SLOT), y + HEIGHT / 2 + 9, SLOT, SLOT);
+    }
+
+    static Hover draw(GuiGraphics g, int x, int y, ItemStack output, @Nullable RecipeCardPattern pattern, long frame,
             int mouseX, int mouseY, RecipeButtonVisualState state, Supplier<Component> method, Supplier<List<Component>> summary) {
         var diagram = new RecipeCardDiagram(g, mouseX, mouseY);
         int centerY = y + HEIGHT / 2;
@@ -49,8 +55,7 @@ final class RecipeCardDiagram {
         int resultX = arrowX + ARROW + 6;
         if (pattern != null) {
             int columns = pattern.gridSize() == 1 ? pattern.sourceWidth() : pattern.gridSize();
-            long frame = Minecraft.getInstance().level.getGameTime() / 30;
-            diagram.inputs(pattern, columns, x + (3 - columns) * SLOT / 2, centerY, frame);
+            diagram.inputs(pattern, columns, x, y, frame);
             g.blit(TABLE, arrowX, centerY - 8, 89, 35, ARROW, 17);
             var cost = pattern.cost();
             if (cost != null) diagram.time(cost, arrowX, centerY);
@@ -62,7 +67,9 @@ final class RecipeCardDiagram {
         return diagram.hovered;
     }
 
-    private void inputs(RecipeCardPattern pattern, int columns, int x, int centerY, long frame) {
+    private void inputs(RecipeCardPattern pattern, int columns, int left, int topY, long frame) {
+        int centerY = topY + HEIGHT / 2;
+        int x = left + (3 - columns) * SLOT / 2;
         var fuel = pattern.fuel(frame);
         if (fuel == RecipeCardPattern.Fuel.NONE) {
             // 切石、锻造和营火是单行投入。合成格保留空位，不能按非空原料数压缩。
@@ -78,7 +85,7 @@ final class RecipeCardDiagram {
         // Keep the full flame between native slots. A lava bucket supplies heat and collects water in one slot.
         int upper = centerY - 27, lower = centerY + 9;
         int center = x + (columns - 1) * SLOT / 2;
-        int fuelX = center;
+        int fuelX = fuelBounds(pattern, left, topY, frame).left();
         if (fuel == RecipeCardPattern.Fuel.BLAZE_POWDER) {
             slot(pattern.input(0, 0, frame), x, upper);
             slot(pattern.input(1, 0, frame), x + SLOT, upper);
@@ -86,13 +93,17 @@ final class RecipeCardDiagram {
             slot(pattern.input(0, 0, frame), center, upper);
             graphics.blitSprite(FLAME, center + 2, centerY - 7, 14, 14);
             if (pattern.collectsWater() && fuel == RecipeCardPattern.Fuel.HEAT) {
-                fuelX = x;
                 slot(pattern.input(1, 0, frame), x + SLOT, lower);
             }
         }
         var cost = pattern.cost();
         var stack = cost.fuel(frame);
-        if (slot(stack, fuelX, lower)) hovered = new Hover(stack, cost.fuelTooltip(frame));
+        if (pattern.selectedFuel() != null) graphics.renderOutline(fuelX - 1, lower - 1, SLOT + 2, SLOT + 2, 0xff58421b);
+        if (slot(stack, fuelX, lower)) {
+            var notes = new java.util.ArrayList<>(cost.fuelTooltip(frame));
+            if (pattern.selectableFuel()) notes.add(text("fuel_shortcut"));
+            hovered = new Hover(stack, notes);
+        }
         else if (fuel != RecipeCardPattern.Fuel.BLAZE_POWDER && inside(center + 2, centerY - 7, 14, 14))
             hovered = new Hover(ItemStack.EMPTY, List.of(text("needs_fuel")));
         if (stack.isEmpty())
