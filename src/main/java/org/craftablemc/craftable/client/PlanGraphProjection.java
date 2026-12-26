@@ -50,6 +50,7 @@ final class PlanGraphProjection {
         private Role stockRole = Role.MATERIAL;
         private ItemStack fuelIcon = ItemStack.EMPTY;
         int fuelUnits;
+        @Nullable ResourceLocation selectedFuel;
 
         Cell(String id, String owner) { this.id = id; this.owner = owner; }
         boolean root() { return paths.contains("0"); }
@@ -110,6 +111,10 @@ final class PlanGraphProjection {
     private PlanGraphProjection(Map<String, Object> alternatives) { this.alternatives = alternatives; }
 
     static Map<String, Cell> project(PlanView view, Map<String, Object> alternatives) {
+        return project(view, alternatives, Map.of());
+    }
+
+    static Map<String, Cell> project(PlanView view, Map<String, Object> alternatives, Map<String, ResourceLocation> fuelPins) {
         var graph = new PlanGraphProjection(alternatives);
         var nodes = view.nodes().stream().sorted(Comparator.comparing(PlanView.Node::path)).toList();
         for (var op : view.operations()) {
@@ -118,8 +123,15 @@ final class PlanGraphProjection {
         }
         graph.explain(nodes);
         if (graph.items.size() > 2 * PlanView.MAX_NODES) return compact(nodes);
+        // 只按本步原始路径区分不同指定，不将共享产物的消费路径当作生产路径。
+        // Split distinct pins by producer path, never by downstream references to the same lot.
+        if (!fuelPins.isEmpty()) for (var cell : graph.items.values()) {
+            if (cell.step == null || !cell.step.requiresFuel()) continue;
+            var path = cell.operations.isEmpty() ? cell.paths.getFirst() : view.operations().get(cell.operations.getFirst()).path();
+            cell.selectedFuel = fuelPins.get(path);
+        }
         graph.group();
-        graph.processSupplies();
+        graph.processSupplies(nodes);
         if (graph.items.size() > PlanView.MAX_NODES) return compact(nodes);
         for (var cell : graph.items.values()) cell.paths.sort(String::compareTo);
         return attachParents(graph.items);
@@ -347,7 +359,13 @@ final class PlanGraphProjection {
 
     // 只有说明图缺少燃料分配。真实操作没有追加燃料时可能沿用余热，不能凭炉型再补一份。
     // Only sketches lack allocation data. A real step without extra fuel may reuse heat from an earlier step.
-    private void processSupplies() {
+    private void processSupplies(List<PlanView.Node> nodes) {
+        var supplies = new HashMap<String, PlanView.FuelPreview>();
+        var unresolved = new HashSet<String>();
+        for (var node : nodes) {
+            if (node.fuel() != null) supplies.put(node.path(), node.fuel());
+            else if (node.reference().isEmpty()) unresolved.add(node.path());
+        }
         for (var cell : List.copyOf(items.values())) {
             if (!cell.operations.isEmpty() || cell.step == null || !cell.step.requiresFuel()) continue;
             int units = 0;
@@ -359,12 +377,32 @@ final class PlanGraphProjection {
                 }
                 if (use.role == Role.FUEL_CONTAINER && !items.get(entry.getKey()).alternatives) heatsContainer = true;
             }
-            if (heatsContainer) continue;
+            // 共享产物只由规范来源供热。重复路径的去向不能再领取一份说明用燃料。
+            // A batch is heated once at its canonical path, never again at a reference to that batch.
+            var reserved = new ArrayList<ItemStack>();
+            boolean assigned = false;
+            var shortages = new ArrayList<ItemStack>();
+            for (var path : cell.paths) {
+                var preview = supplies.get(path);
+                if (preview == null) continue;
+                assigned = true;
+                for (var stack : preview.stock()) merge(reserved, stack);
+                if (!preview.shortage().isEmpty()) merge(shortages, preview.shortage());
+            }
+            for (var stack : reserved) {
+                var supply = new Cell(cell.id + "#supply" + items.size(), cell.id);
+                supply.stockRole = Role.FUEL;
+                supply.needs.add(stack);
+                items.put(supply.id, supply);
+                cell.connect(supply, new Use("", -1, -1, stack.getCount(), Role.FUEL));
+            }
+            if (heatsContainer || assigned && shortages.isEmpty() && cell.paths.stream().noneMatch(unresolved::contains)) continue;
             var fuel = new Cell(cell.id + "#fuel", cell.id);
             fuel.explanation = true;
             fuel.fuelDemand = cell.step;
             fuel.fuelUnits = unknown ? 0 : units;
-            if (cell.station == WorkstationCapability.BREWING_STAND)
+            if (shortages.size() == 1) fuel.fuelIcon = shortages.getFirst();
+            else if (cell.station == WorkstationCapability.BREWING_STAND)
                 fuel.fuelIcon = new ItemStack(Items.BLAZE_POWDER);
             items.put(fuel.id, fuel);
             cell.connect(fuel, new Use("", -1, -1, 0, Role.FUEL));
@@ -488,7 +526,7 @@ final class PlanGraphProjection {
                 : Set.copyOf(CraftPlan.stackKeys(cell.needs.stream().map(s -> s.copyWithCount(1)).toList()));
         Object inputs = cell.operations.isEmpty() ? children : Set.copyOf(children);
         var key = List.of(material, cell.recipes, cell.explanation, cell.alternatives, cell.operations.isEmpty(),
-                cell.stockRole, cell.estimated.isEmpty(), inputs);
+                cell.stockRole, cell.estimated.isEmpty(), inputs, cell.selectedFuel == null ? false : cell.selectedFuel);
         int result = keys.computeIfAbsent(key, ignored -> keys.size());
         memo.put(cell, result);
         return result;

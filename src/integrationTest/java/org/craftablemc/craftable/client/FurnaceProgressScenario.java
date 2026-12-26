@@ -61,6 +61,7 @@ final class FurnaceProgressScenario {
         COMPACT_RECOVERY, COMPACT_CHOICES, FILTER_CHOICES, FURNACE_CHOICES,
         KEYBOARD_HINT, FUEL_HINT, COMPRESSED_CHOICES, MIXED_DIAGRAMS, BYPRODUCT_HINT, NO_FUEL, MISSING_HINT, OCCUPIED, AVAILABLE_AGAIN, ADD_STATIONS,
         REOPEN_CHOICES, REMOVE_STATIONS, BACK_TO_GRAPH, STONE_ROOT, STONE_CHOICES, STONE_TAB, STONE_REFRESH, STONE_SUPPLIED,
+        STONE_WITHOUT_FUEL, STONE_EMPTY,
         RELOAD_ROOT, RELOAD_CHOICES, CHANGE_ORE, RELOADED,
         REQUEST, RUNNING, CLOSED, REOPEN, AMBIENT, WORKTABLE, DELIVERY, CAMPFIRE_OPEN, CAMPFIRE_BROWSE, CAMPFIRE_DELIVERY, DONE }
     private static final BlockPos TABLE = new BlockPos(2, -60, 0), CHEST = new BlockPos(1, -60, 1), FURNACE = new BlockPos(3, -60, 1);
@@ -74,6 +75,7 @@ final class FurnaceProgressScenario {
     private boolean queueObserved, deliveryObserved;
     private int savedScale = -1;
     private long fuelScope, stoneScope;
+    private PlanView stoneFrame;
     private ResourceLocation stoneRecipe, oreRecipe;
     private CraftRequest originalRequest;
     private List<ResourceLocation> ironRoutes;
@@ -595,12 +597,15 @@ final class FurnaceProgressScenario {
                         .filter(r -> r.value().getResultItem(mc.level.registryAccess()).is(Items.STONE)
                                 && r.value().getIngredients().getFirst().test(new ItemStack(Items.COBBLESTONE)))
                         .findFirst().orElseThrow().id();
+                setInventoryItem(mc, 0, ItemStack.EMPTY);
+                ClientBrowsePlanner.requestRefresh();
                 CraftingPlanOverlay.open(mc.screen, stoneRecipe, false);
                 next(Phase.STONE_ROOT);
             }
             case STONE_ROOT -> {
                 var overlay = activeOverlay();
-                if (frames < 2 || !stoneMissing(overlay)) return false;
+                if (mc.player.getInventory().countItem(Items.RAW_IRON) != 0 || !stoneMissing(overlay)
+                        || !captureStone(mc, overlay, false, true, "coal")) return false;
                 RecipeChoiceChecks.press(RecipeChoiceChecks.root(overlay));
                 next(Phase.STONE_CHOICES);
             }
@@ -638,20 +643,28 @@ final class FurnaceProgressScenario {
                         "Manual refresh retained old authority or the old draft");
                 next(Phase.STONE_SUPPLIED);
             }
-            case STONE_SUPPLIED -> {
-                if (ClientBrowsePlanner.scopeVersion() == stoneScope || mc.player.getInventory().countItem(Items.COBBLESTONE) != 1)
-                    return false;
+            case STONE_SUPPLIED, STONE_WITHOUT_FUEL, STONE_EMPTY -> {
+                boolean coal = phase == Phase.STONE_SUPPLIED;
+                boolean cobble = phase != Phase.STONE_EMPTY;
+                if (ClientBrowsePlanner.scopeVersion() == stoneScope
+                        || mc.player.getInventory().countItem(Items.COBBLESTONE) != (cobble ? 1 : 0)
+                        || mc.player.getInventory().countItem(Items.COAL) != (coal ? 1 : 0)) return false;
                 var overlay = activeOverlay();
-                var view = currentPlan(overlay, stoneRecipe, CraftingResultCode.CREATED);
-                if (view == null) return false;
-                require(view.missing().isEmpty() && view.consumed().stream().filter(s -> s.is(Items.COBBLESTONE))
-                                .mapToInt(ItemStack::getCount).sum() == 1 && !rows(overlay).contains(stoneShortfall())
-                                && progress == null && mc.player.getInventory().countItem(Items.STONE) == 0,
-                        "The new snapshot kept the old shortage, miscounted stone inputs or started work");
-                Craftable.LOGGER.warn("FURNACE_DETAILS supplied=1xCOBBLESTONE previousScope={} {}", stoneScope, waitingFor());
+                if (!captureStone(mc, overlay, cobble, coal, coal ? "both" : cobble ? "cobblestone" : "empty")) return false;
+                require(progress == null && mc.player.getInventory().countItem(Items.STONE) == 0,
+                        "Previewing stone started work or delivered an item");
+                if (cobble) {
+                    if (coal) Craftable.LOGGER.warn("FURNACE_DETAILS supplied=1xCOBBLESTONE previousScope={} {}", stoneScope, waitingFor());
+                    stoneScope = ClientBrowsePlanner.scopeVersion();
+                    setInventoryItem(mc, coal ? 1 : 2, ItemStack.EMPTY);
+                    ClientBrowsePlanner.requestRefresh();
+                    next(coal ? Phase.STONE_WITHOUT_FUEL : Phase.STONE_EMPTY);
+                    return false;
+                }
                 PlanningClientFixture.key(GLFW.GLFW_KEY_ESCAPE, 0);
                 require(!CraftingPlanOverlay.active(), "Second Esc failed to close the graph");
-                setInventoryItem(mc, 2, ItemStack.EMPTY);
+                setInventoryItem(mc, 0, new ItemStack(Items.RAW_IRON));
+                setInventoryItem(mc, 1, new ItemStack(Items.COAL));
                 ClientBrowsePlanner.requestRefresh();
                 CraftingPlanOverlay.open(mc.screen, SMELT, false);
                 next(Phase.RELOAD_ROOT);
@@ -914,6 +927,27 @@ final class FurnaceProgressScenario {
 
     private static String stoneShortfall() {
         return CraftingPlanOverlay.text("missing", 1, Items.COBBLESTONE.getDescription()).getString();
+    }
+
+    // 等待新草稿实际绘制，避免把刷新时保留的旧图误存为新库存的证据。
+    // Capture only rendered drafts. A graph kept during refresh can still depict the previous stock.
+    private boolean captureStone(Minecraft mc, CraftingPlanOverlay overlay, boolean cobble, boolean coal, String name)
+            throws ReflectiveOperationException {
+        var view = currentPlan(overlay, stoneRecipe, !cobble ? CraftingResultCode.MISSING_INGREDIENTS
+                : coal ? CraftingResultCode.CREATED : CraftingResultCode.MISSING_FUEL);
+        if (view == null) return false;
+        if (stoneFrame != view) {
+            stoneFrame = view;
+            frames = 0;
+            return false;
+        }
+        if (frames < 2) return false;
+        GraphFlowScenario.checkStone((PlanGraphWidget) read(CraftingPlanOverlay.class, overlay, "graph"), view, cobble, coal);
+        require(rows(overlay).stream().filter(stoneShortfall()::equals).count() == (cobble ? 0 : 1),
+                "The stone shortage did not follow the actual stock: " + waitingFor());
+        shot(mc, "a03-" + name);
+        stoneFrame = null;
+        return true;
     }
 
     private boolean stoneMissing(CraftingPlanOverlay overlay) throws ReflectiveOperationException {

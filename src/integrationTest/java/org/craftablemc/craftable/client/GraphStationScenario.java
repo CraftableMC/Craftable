@@ -9,6 +9,7 @@ import static org.craftablemc.craftable.workstation.WorkstationCapability.FURNAC
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import net.minecraft.resources.ResourceLocation;
@@ -95,16 +96,17 @@ final class GraphStationScenario {
                 "Unused sticks disappeared or were charged to the completed pickaxe");
     }
 
-    // 同一槽先用橡木板，再按指定做法补白桦木板。另一槽共享白桦路线，现货不能接上这条线。
-    // One slot mixes stock oak and pinned birch. Only birch shares the upstream route with the other slot.
+    // 自动槽可用橡木现货，缺口由白桦原木补齐。另一槽指定白桦，只能共享补做的部分。
+    // The automatic slot may use stock oak. Only the planks from the birch log can supply the pinned sibling.
     private static void verifyMixedSketch(PlanningInput input) throws Exception {
         var stick = input.find(id("stick"));
         var birch = id("birch_planks");
         var pins = new TreeMap<String, ResourceLocation>();
         for (var slot : stick.requirements()) pins.put("0." + slot.slot(), birch);
-        var request = new CraftRequest(stick.id(), 2, false, false, CraftRequest.PartialPolicy.EXPLICIT_SAFE, pins);
+        var request = new CraftRequest(stick.id(), 2, false, false, CraftRequest.PartialPolicy.EXPLICIT_SAFE,
+                Map.of("0." + stick.requirements().getLast().slot(), birch));
         var view = PlanView.from(input, request, SearchResult.blocked(CraftingResultCode.MISSING_INGREDIENTS),
-                List.of(), List.of(new ItemStack(Items.OAK_PLANKS)));
+                List.of(), List.of(new ItemStack(Items.OAK_PLANKS), new ItemStack(Items.BIRCH_LOG)));
         var cells = scene("mixed-sketch", view);
         var boards = cells.stream().filter(c -> c.recipes.contains(birch)).toList();
         require(boards.size() == 1 && boards.getFirst().station == CRAFTING_2X2 && boards.getFirst().icon().is(Items.BIRCH_PLANKS)
@@ -113,6 +115,14 @@ final class GraphStationScenario {
                         && cells.stream().anyMatch(c -> count(c.needs, Items.OAK_PLANKS) == 1 && c.children.isEmpty() && c.recipes.isEmpty())
                         && cells.stream().allMatch(c -> c.operations.isEmpty() && c.made.isEmpty()),
                 "Stock oak obscured the shared birch route or a hypothetical craft acquired actual outputs");
+
+        var fixed = new CraftRequest(stick.id(), 2, false, false, request.policy(), pins);
+        var onlyBirch = scene("pinned-sketch", PlanView.from(input, fixed,
+                SearchResult.blocked(CraftingResultCode.MISSING_INGREDIENTS), List.of(), List.of(new ItemStack(Items.OAK_PLANKS))));
+        require(onlyBirch.stream().noneMatch(c -> c.icon().is(Items.OAK_PLANKS))
+                        && onlyBirch.stream().filter(c -> c.recipes.contains(birch))
+                                .mapToInt(c -> count(c.needs, Items.BIRCH_PLANKS)).sum() == 4,
+                "Stock oak replaced an explicitly selected birch input");
     }
 
     // 铁锭图标完全相同。分别固定两种炉型，再混用它们，验证每种炉型只扣一次煤且保留自己的选择路径。
@@ -128,6 +138,14 @@ final class GraphStationScenario {
             pins.put("0." + slot.slot(), recipes.get(pins.size() < smelt ? FURNACE : BLAST_FURNACE));
         int coal = smelt == 0 || smelt == 7 ? 1 : 2;
         var request = new CraftRequest(target.id(), 1, false, false, CraftRequest.PartialPolicy.EXPLICIT_SAFE, pins);
+        // 一份煤只能供给一个炉型，同一炉型下的多条缺矿路径则共享余热。
+        // One coal covers sibling ore deficits on one station type, never two different types.
+        var sketch = PlanView.from(input, request, SearchResult.blocked(CraftingResultCode.MISSING_INGREDIENTS),
+                List.of(), List.of(new ItemStack(Items.COAL)));
+        var projected = PlanGraphProjection.project(sketch, Map.of()).values();
+        require(projected.stream().mapToInt(c -> count(c.needs, Items.COAL)).sum() == 1
+                        && projected.stream().filter(Cell::fuelPlaceholder).count() == coal - 1
+                        && sketch.consumed().isEmpty(), "One coal incorrectly shared across " + smelt + " smelts");
         var cells = scene(input, "leggings-" + smelt + "-smelt", request, new ItemStack(Items.IRON_ORE, 7), new ItemStack(Items.COAL, coal));
         require(made(cells, FURNACE, Items.IRON_INGOT) == smelt && made(cells, BLAST_FURNACE, Items.IRON_INGOT) == 7 - smelt
                         && made(cells, CRAFTING_3X3, Items.IRON_LEGGINGS) == 1

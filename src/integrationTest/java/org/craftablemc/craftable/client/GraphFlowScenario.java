@@ -2,6 +2,7 @@ package org.craftablemc.craftable.client;
 
 import static org.craftablemc.craftable.api.CraftingResultCode.CREATED;
 import static org.craftablemc.craftable.api.CraftingResultCode.MISSING_FUEL;
+import static org.craftablemc.craftable.api.CraftingResultCode.MISSING_INGREDIENTS;
 import static org.craftablemc.craftable.api.CraftingResultCode.PARTIAL_CREATED;
 import static org.craftablemc.craftable.client.CraftingPlanOverlay.text;
 import static org.craftablemc.craftable.client.GraphStationScenario.count;
@@ -32,6 +33,7 @@ import org.craftablemc.craftable.recipe.PlanningInput;
 final class GraphFlowScenario {
     static void verify(PlanningInput input) throws Exception {
         verifyBatches(input);
+        verifyStone(input);
         verifyFuel(input);
         verifyInputRoles(input);
         verifyCrafter(input);
@@ -76,6 +78,71 @@ final class GraphFlowScenario {
         label(graph, boards, result, 4);
         graph.keyPressed(32, 0, 0);
         label(graph, boards, stick, 2);
+    }
+
+    // 复用同一张图。只缺圆石与两样都缺时，缺口清单一样，燃料分支却必须不同。
+    // Reuse the graph. Identical cobblestone deficits must not conceal a change in available fuel.
+    private static void verifyStone(PlanningInput input) throws Exception {
+        var graph = new PlanGraphWidget(0, 0, 320, 180, ignored -> {});
+        var recipe = input.producing(Ingredient.of(Items.STONE)).stream()
+                .filter(e -> e.station() == FURNACE && e.requirements().getFirst().ingredient().test(new ItemStack(Items.COBBLESTONE)))
+                .findFirst().orElseThrow();
+        var request = CraftRequest.one(recipe.id());
+        var coal = new ItemStack(Items.COAL);
+        var cobble = new ItemStack(Items.COBBLESTONE);
+        var empty = plan(input, request, MISSING_INGREDIENTS);
+        show(graph, empty, "a03-empty");
+        checkStone(graph, empty, false, false);
+        var stocked = plan(input, request, MISSING_INGREDIENTS, coal);
+        show(graph, stocked, "a03-coal");
+        checkStone(graph, stocked, false, true);
+        var full = plan(input, request, CREATED, coal, cobble);
+        show(graph, full, "a03-both");
+        checkStone(graph, full, true, true);
+        var unfueled = plan(input, request, MISSING_FUEL, cobble);
+        show(graph, unfueled, "a03-cobblestone");
+        checkStone(graph, unfueled, true, false);
+        graph.show(stocked);
+        checkStone(graph, stocked, false, true);
+        graph.show(empty);
+        checkStone(graph, empty, false, false);
+        var mixed = plan(input, request, MISSING_INGREDIENTS, new ItemStack(Items.STICK), new ItemStack(Items.BAMBOO, 2));
+        graph.show(mixed);
+        require(item(graph, Items.STICK).icon().getCount() == 1 && item(graph, Items.BAMBOO).icon().getCount() == 2
+                && mixed.consumed().isEmpty(), "Mixed preview lost a fuel or charged an unmade stone");
+        var pending = PlanView.from(input, request, org.craftablemc.craftable.planner.SearchResult.blocked(
+                org.craftablemc.craftable.api.CraftingResultCode.SEARCH_BUDGET_EXCEEDED), java.util.List.of(), java.util.List.of(coal));
+        graph.show(pending);
+        placeholder(graph, root(graph), 1);
+    }
+
+    static void checkStone(PlanGraphWidget graph, PlanView view, boolean cobble, boolean coal) {
+        var stone = root(graph);
+        var input = item(graph, Items.COBBLESTONE);
+        require(stone.station == FURNACE && stone.icon().is(Items.STONE) && stone.children.contains(input.id)
+                        && input.icon().getCount() == 1 && input.explanation == !cobble,
+                "Stone lost the cobblestone input or its supplied frame, cobblestone=" + cobble + " coal=" + coal);
+        if (coal) {
+            var fuel = item(graph, Items.COAL);
+            require(!fuel.explanation && fuel.icon().getCount() == 1 && stone.children.contains(fuel.id)
+                            && graph.items().stream().noneMatch(Cell::fuelPlaceholder),
+                    "Available coal was grey, detached or accompanied by a stale flame");
+        } else {
+            var demand = placeholder(graph, stone, 1);
+            require(demand.explanation && demand.icon().isEmpty() && graph.items().stream().noneMatch(c -> c.icon().is(Items.COAL)),
+                    "Removing coal retained its icon or an available fuel frame");
+        }
+        if (!cobble) require(view.missing().size() == 1 && view.missing().getFirst().count() == 1
+                        && view.missing().getFirst().alternatives().stream().anyMatch(s -> s.is(Items.COBBLESTONE)),
+                "Expected one cobblestone deficit, got " + view.missing());
+        if (cobble && coal) {
+            require(view.missing().isEmpty() && view.consumed().size() == 2 && count(view.consumed(), Items.COBBLESTONE) == 1
+                            && count(view.consumed(), Items.COAL) == 1 && count(view.primary(), Items.STONE) == 1
+                            && stone.fuelFrom(item(graph, Items.COAL)) == 1 && view.surplus().isEmpty(),
+                    "Complete stone plan must charge exactly one coal and one cobblestone");
+        } else require(view.operations().isEmpty() && view.consumed().isEmpty() && view.primary().isEmpty()
+                        && view.surplus().isEmpty() && view.drops().isEmpty(),
+                "Stone explanation leaked into actual processing or settlement");
     }
 
     private static void verifyFuel(PlanningInput input) throws Exception {
