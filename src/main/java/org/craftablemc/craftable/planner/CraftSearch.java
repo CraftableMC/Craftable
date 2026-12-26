@@ -127,7 +127,7 @@ public final class CraftSearch {
          * producer semantics disable this shortcut for the whole catalog. The
          * caller must bind this closure to one immutable resource identity. */
         public FullEvidence excludes(org.craftablemc.craftable.recipe.PlanningInput recipes, CraftRequest request) {
-            if (value == null || !recipes.fullySupported() || !request.selections().isEmpty()) return null;
+            if (value == null || !recipes.fullySupported() || !request.selections().isEmpty() || !request.inputs().isEmpty()) return null;
             var entry = recipes.find(request.recipe());
             if (recipes.unavailable(entry) != null) return null;
             for (var demand : entry.requirements()) {
@@ -211,6 +211,8 @@ public final class CraftSearch {
             if (!charged.alive()) return finish(limited());
             if (!stepBoundChecked && phase == Phase.EXISTING) {
                 stepBoundChecked = true;
+                if (!request.inputs().isEmpty() && !recipes.validInputs(request))
+                    return finish(SearchResult.blocked(CraftingResultCode.UNSUPPORTED_RECIPE));
                 if (exceedsStepLimit()) {
                     // 这是表示容量上限，不是材料不足结论，也不授权执行未完成的准备。
                     // This is a representation bound, not a material denial
@@ -705,7 +707,12 @@ public final class CraftSearch {
         }
         for (int i = requirements.size() - 1; i >= 0; i--) {
             var requirement = requirements.get(i);
-            state.tasks.addFirst(new Need(requirement.ingredient(), id, requirement.slot(),
+            var ingredient = requirement.ingredient();
+            if (recipe.collectsWater() && requirement.slot() == 1) {
+                int heat = state.heat == null ? 0 : state.heat.getOrDefault(recipe.furnace().station(), 0);
+                ingredient = waterContainer(request, path, recipe, ingredient, heat);
+            }
+            state.tasks.addFirst(new Need(ingredient, id, requirement.slot(),
                     path + "." + requirement.slot(), depth + 1));
         }
     }
@@ -843,36 +850,62 @@ public final class CraftSearch {
             state.cookingBatches++;
             return true;
         }
-        if (grid.fuels.size() == 8) {
+        if (grid.fuels.size() >= 9 - finish.recipe.inputSlots()) {
             budget.truncate();
             return false;
         }
-        var options = state.ledger.choices(recipes.fuels(furnace));
+        // 先使用同炉余热。只有确实要添火才约束这一批的新投入，绝不回退到自动。
+        // Reuse heat before constraining new fuel. A missing pin never falls back to another item.
+        var pin = request.fuel(finish.path, finish.recipe.id());
+        var options = state.ledger.choices(pin == null ? recipes.fuels(furnace)
+                : Ingredient.of(net.minecraft.core.registries.BuiltInRegistries.ITEM.get(pin)));
         if (options.isEmpty()) {
             state.rejected = CraftingResultCode.MISSING_FUEL;
             remember(state);
             return false;
         }
+        // 只有一个来源时无需比较或创建备选，续算仍照常入队并计费。
+        // A sole source needs no ranking or branch. Queue and charge the continuation as usual.
+        if (options.size() == 1) {
+            burnFuel(state, finish, options.getFirst());
+            push(state);
+            return false;
+        }
         int deficit = furnace.ticks() - heat;
         options.sort(Comparator.comparingInt(taken -> {
             int ticks = recipes.fuelTicks(furnace, taken.stack());
-            return ticks >= deficit ? ticks - deficit : 32_000 + deficit - ticks;
+            return fuelRank(ticks, deficit);
         }));
         var alternatives = new ArrayList<Consumer<State>>();
-        for (int i = 1; i < options.size() && canFork(state, alternatives.size()); i++)
-            alternatives.add(burnFuel(finish, options.get(i)));
-        choose(state, burnFuel(finish, options.getFirst()), alternatives);
+        for (int i = 1; i < options.size() && canFork(state, alternatives.size()); i++) {
+            var fuel = options.get(i);
+            alternatives.add(s -> burnFuel(s, finish, fuel));
+        }
+        choose(state, s -> burnFuel(s, finish, options.getFirst()), alternatives);
         return false;
     }
 
-    private Consumer<State> burnFuel(Finish finish, ResourceLedger.Taken fuel) {
+    static int fuelRank(int ticks, int deficit) {
+        return ticks >= deficit ? ticks - deficit : 32_000 + deficit - ticks;
+    }
+
+    // 接水的熔岩桶同时占用容器和燃料两个角色。禁止另加一份，或借容器烧掉未指定的燃料。
+    // One lava bucket fills both roles. Do not charge a second bucket or bypass a pin through the container slot.
+    static Ingredient waterContainer(CraftRequest request, String path, Entry recipe, Ingredient fallback, int heat) {
+        var pin = request.fuel(path, recipe.id());
+        if (pin == null) return fallback;
+        return Ingredient.of(heat < recipe.furnace().ticks()
+                && net.minecraft.core.registries.BuiltInRegistries.ITEM.get(pin) == net.minecraft.world.item.Items.LAVA_BUCKET
+                ? net.minecraft.world.item.Items.LAVA_BUCKET : net.minecraft.world.item.Items.BUCKET);
+    }
+
+    private void burnFuel(State state, Finish finish, ResourceLedger.Taken fuel) {
         var furnace = finish.recipe.furnace();
-        return state -> {
-            state.ledger.take(fuel);
-            state.grids.get(finish.grid).fuels.add(fuel);
-            state.heat.merge(furnace.station(), recipes.fuelTicks(furnace, fuel.stack()), Math::addExact);
-            state.tasks.addFirst(finish);
-        };
+        state.ledger.take(fuel);
+        state.grids.get(finish.grid).fuels.add(fuel);
+        int previous = state.heat.getOrDefault(furnace.station(), 0);
+        state.heat.put(furnace.station(), Math.addExact(previous, recipes.fuelTicks(furnace, fuel.stack())));
+        state.tasks.addFirst(finish);
     }
 
     /** 仅为必要操作数下界：每个根需一次操作，固定重复材料至少再需 ceil(缺口/最大产量) 次。

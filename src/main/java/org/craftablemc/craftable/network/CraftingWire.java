@@ -417,6 +417,14 @@ public final class CraftingWire {
         buffer.writeEnum(request.policy());
         buffer.writeVarInt(request.selections().size());
         request.selections().forEach((path, recipe) -> { buffer.writeUtf(path, 32); buffer.writeUtf(recipe.toString(), 512); });
+        buffer.writeVarInt(request.inputs().size());
+        request.inputs().forEach((key, item) -> {
+            buffer.writeUtf(key.path(), 32);
+            buffer.writeUtf(key.owner().toString(), 512);
+            buffer.writeEnum(key.role());
+            buffer.writeVarInt(key.slot());
+            buffer.writeUtf(item.toString(), 512);
+        });
     }
 
     static CraftRequest request(RegistryFriendlyByteBuf buffer) {
@@ -430,7 +438,16 @@ public final class CraftingWire {
             if (selections.put(buffer.readUtf(32), net.minecraft.resources.ResourceLocation.parse(buffer.readUtf(512))) != null)
                 throw new IllegalArgumentException("Duplicate selection");
         }
-        return new CraftRequest(recipe, batches, partial, drops, policy, selections);
+        int size = count(buffer, CraftRequest.MAX_INPUTS);
+        var inputs = new java.util.HashMap<CraftRequest.InputKey, net.minecraft.resources.ResourceLocation>();
+        for (int i = 0; i < size; i++) {
+            var path = buffer.readUtf(32);
+            var owner = net.minecraft.resources.ResourceLocation.parse(buffer.readUtf(512));
+            var key = new CraftRequest.InputKey(path, owner, buffer.readEnum(CraftRequest.Role.class), buffer.readVarInt());
+            if (inputs.put(key, net.minecraft.resources.ResourceLocation.parse(buffer.readUtf(512))) != null)
+                throw new IllegalArgumentException("Duplicate input selector");
+        }
+        return new CraftRequest(recipe, batches, partial, drops, policy, selections, inputs);
     }
 
     static void view(RegistryFriendlyByteBuf buffer, PlanView view) {
@@ -455,6 +472,11 @@ public final class CraftingWire {
                 var estimated = node.estimated();
                 buffer.writeVarInt(node.demandIndex(estimated));
                 buffer.writeVarInt(estimated.getCount());
+            }
+            buffer.writeBoolean(node.fuel() != null);
+            if (node.fuel() != null) {
+                stacks(buffer, node.fuel().stock());
+                ItemStack.OPTIONAL_STREAM_CODEC.encode(buffer, node.fuel().shortage());
             }
         }
         buffer.writeVarInt(view.operations().size());
@@ -494,7 +516,9 @@ public final class CraftingWire {
                 int index = count(buffer, needs.size() - 1);
                 estimated = needs.get(index).copyWithCount(count(buffer, PlanView.MAX_ESTIMATED_OUTPUT));
             }
-            nodes.add(new PlanView.Node(path, needs, made, ids, explanation, alternatives, reference, estimated, toProduce));
+            var fuel = buffer.readBoolean() ? new PlanView.FuelPreview(stacks(buffer),
+                    ItemStack.OPTIONAL_STREAM_CODEC.decode(buffer)) : null;
+            nodes.add(new PlanView.Node(path, needs, made, ids, explanation, alternatives, reference, estimated, toProduce, fuel));
         }
         size = count(buffer, SearchBudget.HARD_MAX_STEPS);
         var operations = new ArrayList<PlanView.Operation>(size);

@@ -92,8 +92,13 @@ public final class ClientRecipeStatusStore {
         // 中文：扩展身份含约束字符串，不能只计配方 ID；插入前在既有 2MiB 结果预留内计费。
         // Extended identities include constraint strings, not only a recipe ID.
         // Account them before insertion inside the existing 2 MiB result reserve.
-        return 256L + 2L * request.recipe().toString().length() + request.selections().entrySet().stream()
+        long bytes = 256L + 2L * request.recipe().toString().length() + request.selections().entrySet().stream()
                 .mapToLong(e -> 128L + 2L * (e.getKey().length() + e.getValue().toString().length())).sum();
+        for (var entry : request.inputs().entrySet()) {
+            var key = entry.getKey();
+            bytes += 256L + 2L * (key.path().length() + key.owner().toString().length() + entry.getValue().toString().length());
+        }
+        return bytes;
     }
     public static boolean exhausted(CraftRequest request) {
         var code = reason(request);

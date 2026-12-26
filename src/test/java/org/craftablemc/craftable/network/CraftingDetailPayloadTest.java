@@ -73,6 +73,58 @@ class CraftingDetailPayloadTest {
         } finally { buffer.release(); }
     }
 
+    @Test void inputPinsKeepBranchIdentityThroughPreviewAndQuantityChanges() {
+        var iron = ResourceLocation.withDefaultNamespace("iron_ingot_from_smelting_raw_iron");
+        var coal = ResourceLocation.withDefaultNamespace("coal");
+        var planks = ResourceLocation.withDefaultNamespace("oak_planks");
+        var first = CraftRequest.InputKey.fuel("0.0", iron);
+        var second = CraftRequest.InputKey.fuel("0.1", iron);
+        var routes = Map.of("0.0", iron, "0.1", iron);
+        var inputs = new java.util.HashMap<>(Map.of(first, coal, second, planks));
+        var root = ResourceLocation.withDefaultNamespace("iron_pickaxe");
+        var intent = new CraftRequest(root, 1, false, false, CraftRequest.PartialPolicy.CONFIRM, routes, inputs);
+        inputs.clear();
+        var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY, ConnectionType.OTHER);
+        try {
+            var request = new CraftingDetailPayloads.PreviewRequest(1, 12, intent.withBatches(4).withPartial(true), "0.1", null);
+            CraftingDetailPayloads.PreviewRequest.CODEC.encode(buffer, request);
+            var decoded = CraftingDetailPayloads.PreviewRequest.CODEC.decode(buffer);
+            assertEquals(request, decoded);
+            assertFalse(buffer.isReadable());
+            assertEquals(coal, decoded.request().fuel("0.0", iron));
+            assertEquals(planks, decoded.request().fuel("0.1", iron));
+            assertNull(decoded.request().fuel("0.1", root));
+            assertNotEquals(intent, new CraftRequest(root, 1, false, false, intent.policy(), routes));
+            assertThrows(UnsupportedOperationException.class, () -> intent.inputs().clear());
+        } finally { buffer.release(); }
+    }
+
+    @Test void inputPinsRejectUnboundAncestorsInvalidSlotsAndDuplicateWireKeys() {
+        var fuel = ResourceLocation.withDefaultNamespace("coal");
+        assertThrows(IllegalArgumentException.class, () -> new CraftRequest.InputKey("0", ID, CraftRequest.Role.FUEL, 1));
+        assertThrows(IllegalArgumentException.class, () -> CraftRequest.InputKey.fuel("0.0.9", ID));
+        assertThrows(IllegalArgumentException.class, () -> new CraftRequest(ID, 1, false, false, CraftRequest.PartialPolicy.NEVER,
+                Map.of("0.0.1", ID), Map.of(CraftRequest.InputKey.fuel("0.0.1", ID), fuel)));
+        assertThrows(IllegalArgumentException.class, () -> new CraftRequest(ID, 1, false, false, CraftRequest.PartialPolicy.NEVER,
+                Map.of(), Map.of(CraftRequest.InputKey.fuel("0", fuel), fuel)));
+        var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY, ConnectionType.OTHER);
+        try {
+            // 只替换请求末尾的空投入表，绕过发送端 Map 对重复键的天然限制。
+            // Replace only the final empty input map so a duplicate key can reach the decoder.
+            CraftingWire.request(buffer, CraftRequest.one(ID));
+            int countAt = buffer.writerIndex() - 1;
+            buffer.writerIndex(countAt).writeByte(2);
+            for (int i = 0; i < 2; i++) {
+                buffer.writeUtf("0"); buffer.writeUtf(ID.toString()); buffer.writeEnum(CraftRequest.Role.FUEL);
+                buffer.writeVarInt(0); buffer.writeUtf(fuel.toString());
+            }
+            assertThrows(IllegalArgumentException.class, () -> CraftingWire.request(buffer));
+            buffer.setIndex(0, countAt);
+            buffer.writeVarInt(CraftRequest.MAX_INPUTS + 1);
+            assertThrows(IllegalArgumentException.class, () -> CraftingWire.request(buffer));
+        } finally { buffer.release(); }
+    }
+
     @Test void allFourPersonalPreferencesRoundTripWithoutAnIndependentWhitelist() {
         var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY, ConnectionType.OTHER);
         try {

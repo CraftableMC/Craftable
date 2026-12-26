@@ -22,6 +22,7 @@ import org.craftablemc.craftable.environment.EnvironmentSnapshotService;
 import org.craftablemc.craftable.planner.CraftPlan;
 import org.craftablemc.craftable.planner.CraftRequest;
 import org.craftablemc.craftable.planner.CraftSearch;
+import org.craftablemc.craftable.planner.PlanView;
 import org.craftablemc.craftable.planner.ResourceLedger;
 import org.craftablemc.craftable.planner.SearchBudget;
 import org.craftablemc.craftable.planner.SearchResult;
@@ -51,7 +52,9 @@ public final class CraftingService {
      * mapping and the vanilla empty grid without touching worlds, reading player settings or trying recipes. */
     public static void preloadTypes() {
         for (var type : List.of(CraftSearch.class, ResourceLedger.class, CraftPlan.class, CraftRequest.class,
-                SearchBudget.class, SearchResult.class, CraftingService.class, MainInventoryInsertion.class,
+                // 普通 C 不会加载详情的节点和操作类型，专服首次审阅仍需在原预算内生成整张图。
+                // Plain C does not link view nodes or operations. The first dedicated review still owes a full view on budget.
+                PlanView.class, SearchBudget.class, SearchResult.class, CraftingService.class, MainInventoryInsertion.class,
                 CraftingTransaction.class, CraftingInput.Positioned.EMPTY.input().getClass())) {
             type.getDeclaredConstructors();
             for (var nested : type.getDeclaredClasses()) nested.getDeclaredConstructors();
@@ -338,7 +341,7 @@ public final class CraftingService {
     private static CraftRequest restrictRequest(CraftRequest requested, CraftableServerConfig.CraftingRules rules) {
         return new CraftRequest(requested.recipe(), requested.batches(), requested.partial(),
                 requested.allowDrops() && rules.surplusDelivery() == CraftableServerConfig.SurplusDelivery.DROP_OVERFLOW,
-                requested.policy().restrict(rules.directPreparation().executionPolicy()), requested.selections());
+                requested.policy().restrict(rules.directPreparation().executionPolicy()), requested.selections(), requested.inputs());
     }
 
     static Prepared prepare(ServerPlayer player, CraftRequest requested, EnvironmentSnapshot snapshot,
@@ -359,7 +362,7 @@ public final class CraftingService {
         // authorization. This also reports the whole diamond deficit, not just
         // whichever missing ingredient happened to be visited first.
         var diagnostic = new CraftRequest(effective.recipe(), effective.batches(), true, effective.allowDrops(),
-                CraftRequest.PartialPolicy.EXPLICIT_SAFE, effective.selections());
+                CraftRequest.PartialPolicy.EXPLICIT_SAFE, effective.selections(), effective.inputs());
         var mainSlots = MainInventoryInsertion.copyMainInventory(player.getInventory());
         int inventoryMaximum = player.getInventory().getMaxStackSize();
         var playerEndpoints = new HashSet<String>();
@@ -380,7 +383,7 @@ public final class CraftingService {
         MainInventoryInsertion.Delivery delivery;
         if (result.plan().isPresent()) {
             var plan = result.plan().get();
-            boolean valid = recipes.validate(plan);
+            boolean valid = recipes.validate(plan, effective);
             var code = !budget.alive() ? CraftingResultCode.SEARCH_BUDGET_EXCEEDED
                     : !valid ? CraftingResultCode.UNSUPPORTED_RECIPE : null;
             if (code != null) return new Prepared(SearchResult.blocked(code), effective, recipes, rules,

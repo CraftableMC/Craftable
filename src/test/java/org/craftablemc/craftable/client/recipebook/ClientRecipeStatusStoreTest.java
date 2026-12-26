@@ -1,9 +1,11 @@
 package org.craftablemc.craftable.client.recipebook;
 
 import static org.junit.jupiter.api.Assertions.*;
+import java.util.Map;
 import net.minecraft.resources.ResourceLocation;
 import org.craftablemc.craftable.api.CraftingResultCode;
 import org.craftablemc.craftable.api.CraftingStatus;
+import org.craftablemc.craftable.planner.CraftRequest;
 import org.craftablemc.craftable.planner.SearchResult;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -17,6 +19,33 @@ import org.junit.jupiter.api.Test;
 class ClientRecipeStatusStoreTest {
     private static final ResourceLocation RECIPE = ResourceLocation.withDefaultNamespace("diamond_pickaxe");
     @AfterEach void clearStore() { ClientRecipeStatusStore.clear(); }
+
+    @Test void maximumAndDiagnosticEvidenceStayWithTheirOwnFuel() {
+        ClientRecipeStatusStore.beginLocal();
+        var iron = ResourceLocation.withDefaultNamespace("iron_ingot_from_smelting_raw_iron");
+        var key = CraftRequest.InputKey.fuel("0", iron);
+        var automatic = CraftRequest.one(iron);
+        var coal = new CraftRequest(iron, 1, false, false, automatic.policy(), Map.of(),
+                Map.of(key, ResourceLocation.withDefaultNamespace("coal")));
+        var planks = new CraftRequest(iron, 1, false, false, automatic.policy(), Map.of(),
+                Map.of(key, ResourceLocation.withDefaultNamespace("oak_planks")));
+        // 自动和煤炭都能做两次，木板只能做一次。改选不能借用另一份 MAX，也不能重开原投入的诊断预算。
+        // Both automatic and coal permit two batches. Switching to planks cannot borrow that MAX or reset diagnostic work.
+        ClientRecipeStatusStore.completeLocal(automatic.withBatches(2), SearchResult.blocked(CraftingResultCode.CREATED), null, false);
+        assertTrue(ClientBrowsePlanner.maximumView(coal, 2).pending());
+        ClientRecipeStatusStore.completeLocal(coal.withBatches(2), SearchResult.blocked(CraftingResultCode.CREATED), null, false);
+        assertTrue(ClientBrowsePlanner.maximumView(planks, 2).pending());
+        ClientRecipeStatusStore.completeLocal(planks, SearchResult.blocked(CraftingResultCode.CREATED), null, false);
+        ClientRecipeStatusStore.completeLocal(planks.withBatches(2), SearchResult.blocked(CraftingResultCode.MISSING_FUEL), null, false);
+        ClientRecipeStatusStore.completeLocal(planks.withBatches(2).withPartial(true),
+                SearchResult.blocked(CraftingResultCode.SEARCH_BUDGET_EXCEEDED), null, true);
+        var max = ClientBrowsePlanner.maximumView(planks, 2);
+        assertTrue(max.proven());
+        assertEquals(1, max.lowerBound());
+        assertEquals(2, ClientBrowsePlanner.maximumView(coal, 2).lowerBound());
+        assertTrue(ClientRecipeStatusStore.diagnosticExhausted(planks.withBatches(2)));
+        assertFalse(ClientRecipeStatusStore.diagnosticExhausted(coal.withBatches(2)));
+    }
 
     @Test void refreshRetainsPresentationButDiscardsEvidenceAndDoesNotAuthorizeCrafting() {
         ClientRecipeStatusStore.beginLocal(); ClientRecipeStatusStore.authorizeLocal(true);

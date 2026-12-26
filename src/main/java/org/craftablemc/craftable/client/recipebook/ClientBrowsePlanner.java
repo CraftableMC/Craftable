@@ -1,8 +1,10 @@
 package org.craftablemc.craftable.client.recipebook;
 
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import javax.annotation.Nullable;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ReceivingLevelScreen;
@@ -25,6 +27,7 @@ import org.craftablemc.craftable.execution.MainInventoryInsertion;
 import org.craftablemc.craftable.network.CraftingDetailPayloads;
 import org.craftablemc.craftable.network.CraftingWire;
 import org.craftablemc.craftable.planner.*;
+import org.craftablemc.craftable.recipe.CraftingRecipes;
 import org.craftablemc.craftable.recipe.PlanningInput;
 import org.craftablemc.craftable.workstation.WorkstationCapability;
 
@@ -387,7 +390,7 @@ public final class ClientBrowsePlanner {
      * The original intent still controls display, witnesses and server actions; the mathematical model cannot loosen personal permissions. */
     private static CraftRequest mathematical(CraftRequest request, boolean diagnostic) {
         return new CraftRequest(request.recipe(), request.batches(), diagnostic, request.allowDrops(),
-                CraftRequest.PartialPolicy.EXPLICIT_SAFE, request.selections());
+                CraftRequest.PartialPolicy.EXPLICIT_SAFE, request.selections(), request.inputs());
     }
 
     public static long scopeVersion() { return scopeVersion; }
@@ -403,7 +406,7 @@ public final class ClientBrowsePlanner {
      * English: Export only a published review or matching single retained complete plan; missing/partial plans use the explicit server path.
      * Export neither re-searches nor adds another plan cache, and the witness remains untrusted input for server validation. */
     public static org.craftablemc.craftable.planner.CraftPlan.Witness witness(CraftRequest request) {
-        if (!ready() || request.partial()) return null;
+        if (!ready() || request.partial() || !request.inputs().isEmpty()) return null;
         var displayed = org.craftablemc.craftable.client.CraftingPlanOverlay.reviewWitness(effective(request), scopeVersion);
         if (displayed != null && displayed.steps().stream().noneMatch(step -> step.inputs().size() == 1)) return displayed;
         if (retainedRequest == null || retainedResult == null
@@ -415,7 +418,8 @@ public final class ClientBrowsePlanner {
      * English: A bounded, untrusted replay description of the actual displayed result,
      * not another retained plan or an execution authorization. */
     private static CraftPlan.Witness boundedWitness(CraftRequest request, SearchResult result) {
-        if (!ready() || request.partial() || result.code() != org.craftablemc.craftable.api.CraftingResultCode.CREATED
+        if (!ready() || request.partial() || !request.inputs().isEmpty()
+                || result.code() != org.craftablemc.craftable.api.CraftingResultCode.CREATED
                 || !result.completeSearch()) return null;
         try {
             // 炉步骤需服务端复验燃料/时长/返还物，不以旧合成格见证协议重放。
@@ -472,14 +476,40 @@ public final class ClientBrowsePlanner {
         return hasCurrentEnvironment() ? snapshot.timeCompression() : null;
     }
 
+    /** 只统计获准用于加工的现货。未减去同一计划中的其他用料，不能证明整单可行。
+     * Count authorized stock, before competing uses in this plan. It cannot prove feasibility. */
+    @Nullable
+    public static Map<Item, Integer> fuelStock(WorkstationCapability station) {
+        if (!hasCurrentEnvironment()) return null;
+        var allowed = CATALOG.fuelItems(station);
+        var totals = new HashMap<Item, Integer>();
+        for (var source : snapshot.inputs()) {
+            var stack = source.stack();
+            if (allowed.contains(stack.getItem()) && !CraftingRecipes.protectedStack(stack))
+                totals.merge(stack.getItem(), stack.getCount(), Integer::sum);
+        }
+        return Map.copyOf(totals);
+    }
+
+    private static boolean currentFuelCatalog() {
+        var mc = Minecraft.getInstance();
+        return mc.level != null && mc.getConnection() == connection && mc.level.getRecipeManager().getRecipes() == recipeCollection
+                && (input == null || grant == null || input.fingerprint().equals(grant.fingerprint()));
+    }
+
+    public static Set<Item> fuelItems(WorkstationCapability station) {
+        return currentFuelCatalog() ? CATALOG.fuelItems(station) : Set.of();
+    }
+
+    /** 只用于识别重载前的静态展示数据。资源和授权仍按各自的作用域判断。
+     * Identify stale display data after reload. Resources and permissions still have their own scopes. */
+    public static Object catalogGeneration() { return generation; }
+
     /** 续租不改变配方的静态计量。换连接、重载或目录不一致时不能沿用旧值。
      * Lease renewal leaves static costs intact. Don't reuse them after reconnect, reload or a catalog mismatch. */
     @Nullable
     public static PlanningInput.FuelSample fuelSample(WorkstationCapability station, @Nullable Item item, long frame) {
-        var mc = Minecraft.getInstance();
-        if (mc.level == null || mc.getConnection() != connection || mc.level.getRecipeManager().getRecipes() != recipeCollection
-                || input != null && grant != null && !input.fingerprint().equals(grant.fingerprint())) return null;
-        return CATALOG.fuelSample(station, item, frame);
+        return currentFuelCatalog() ? CATALOG.fuelSample(station, item, frame) : null;
     }
 
     /** 中文：从原版按钮组构建有界根卡片，不将其当作递归 OR 需求。
@@ -531,7 +561,7 @@ public final class ClientBrowsePlanner {
     }
     private static CraftRequest effective(CraftRequest request) {
         return new CraftRequest(request.recipe(), request.batches(), request.partial(),
-                request.allowDrops() && drops, request.policy().restrict(policy), request.selections());
+                request.allowDrops() && drops, request.policy().restrict(policy), request.selections(), request.inputs());
     }
 
     public static void cancelDetails() {

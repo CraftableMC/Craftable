@@ -3,12 +3,14 @@ package org.craftablemc.craftable.recipe;
 import java.util.List;
 import java.util.Set;
 import javax.annotation.Nullable;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
 import org.craftablemc.craftable.api.CraftingResultCode;
 import org.craftablemc.craftable.planner.CraftPlan;
+import org.craftablemc.craftable.planner.CraftRequest;
 import org.craftablemc.craftable.config.DirectPreparationPolicy;
 import org.craftablemc.craftable.workstation.WorkstationCapability;
 
@@ -115,6 +117,13 @@ public final class PlanningInput {
         public int builds() { return builds; }
         int processed() { return building == null ? 0 : building.processed(); }
 
+        /** 列表和轮播共用同一代冻结的炉型燃料表，仅暴露不可变的物品集合。
+         * The picker and rotation share one frozen station table. Expose only its immutable item keys. */
+        public Set<Item> fuelItems(WorkstationCapability station) {
+            var table = index == null ? null : index.fuels.get(station);
+            return table == null ? Set.of() : table.values().keySet();
+        }
+
         /** 按物品或轮播位置读取当代炉型的冻结值。返还物给副本，不把目录中的物品栈交给界面。
          * Read this generation's station-specific fuel by item or rotation index. Never expose a catalog stack. */
         @Nullable
@@ -168,6 +177,39 @@ public final class PlanningInput {
     public int fuelTicks(FurnaceRecipe furnace, ItemStack stack) {
         var fuel = index.fuels.get(furnace.station()).values().get(stack.getItem());
         return fuel == null ? 0 : fuel.ticks();
+    }
+
+    /** 即使现货足够而不运行该步骤，也先拒绝无效的投入路径。工位可用性和实际库存由搜索另验。
+     * Reject stale input paths even when stock skips the step. Search independently checks stations and stock. */
+    public boolean validInputs(CraftRequest request) {
+        for (var selection : request.inputs().entrySet()) {
+            var key = selection.getKey();
+            var child = find(key.owner());
+            if (child == null || !index.valueRecipes.contains(child.id()) || child.furnace() == null
+                    || !child.furnace().requiresFuel() || child.station() == WorkstationCapability.BREWING_STAND)
+                return false;
+            var fuels = index.fuels.get(child.station());
+            var id = selection.getValue();
+            if (fuels == null || !BuiltInRegistries.ITEM.containsKey(id)
+                    || !fuels.values().containsKey(BuiltInRegistries.ITEM.get(id))) return false;
+            var path = key.path();
+            while (!path.equals("0")) {
+                int slot = path.charAt(path.length() - 1) - '0';
+                path = path.substring(0, path.lastIndexOf('.'));
+                var parent = find(path.equals("0") ? request.recipe() : request.selections().get(path));
+                if (parent == null || !index.valueRecipes.contains(parent.id())) return false;
+                boolean matches = false;
+                for (var demand : parent.requirements()) {
+                    if (demand.slot() == slot && CraftingRecipes.matchesInput(demand.ingredient(), child.output())) {
+                        matches = true;
+                        break;
+                    }
+                }
+                if (!matches) return false;
+                child = parent;
+            }
+        }
+        return true;
     }
     public boolean allowDirectPreparation(CraftingRecipes.Entry entry) {
         return entry != null && directPreparation.allowsWithoutConfirmation(entry.id());

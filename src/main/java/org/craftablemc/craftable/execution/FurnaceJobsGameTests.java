@@ -27,6 +27,10 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import org.craftablemc.craftable.Craftable;
+import org.craftablemc.craftable.api.CraftingResultCode;
+import org.craftablemc.craftable.environment.EnvironmentSnapshotService;
+import org.craftablemc.craftable.planner.CraftRequest;
+import org.craftablemc.craftable.planner.SearchBudget;
 import org.craftablemc.craftable.workstation.FurnaceWorkstation;
 import org.craftablemc.craftable.workstation.WorkstationCapability;
 import org.craftablemc.craftable.workstation.WorkstationEndpoint;
@@ -39,6 +43,42 @@ public final class FurnaceJobsGameTests {
     private static final String EMPTY = "bastion/mobs/empty", DATA_ID = "craftable_furnace_jobs";
 
     private FurnaceJobsGameTests() {}
+
+    @GameTest(batch = "fuel_selection_timed", templateNamespace = "minecraft", template = EMPTY, timeoutTicks = 80)
+    public static void timedOrderEscrowsAndRefundsOnlyTheChosenFuel(GameTestHelper helper) {
+        var player = PlanningTestSupport.player(helper);
+        var position = helper.absolutePos(new BlockPos(1, 2, 1));
+        try {
+            helper.getLevel().setBlockAndUpdate(position, Blocks.FURNACE.defaultBlockState());
+            var inventory = player.getInventory();
+            inventory.setItem(0, new ItemStack(Items.RAW_IRON));
+            inventory.setItem(1, new ItemStack(Items.COAL));
+            inventory.setItem(2, new ItemStack(Items.OAK_PLANKS));
+            var recipe = id("iron_ingot_from_smelting_raw_iron");
+            var request = new CraftRequest(recipe, 1, false, false, CraftRequest.PartialPolicy.EXPLICIT_SAFE,
+                    Map.of(), Map.of(CraftRequest.InputKey.fuel("0", recipe), id("coal")));
+            var snapshot = EnvironmentSnapshotService.fresh(player);
+            var prepared = CraftingService.prepare(player, request, snapshot,
+                    new SearchBudget(() -> 0, 8_000_000L, SearchBudget.MAX_STATES));
+            // 仅在提交处关闭压缩，不改共享世界规则。退料必须按开工实扣，不能重新挑选燃料。
+            // Disable compression only at commit. Refund the original debit, never a new choice of fuel.
+            helper.assertValueEqual(CraftingTransaction.execute(player, prepared.result().plan().orElseThrow(),
+                    snapshot, prepared.delivery(), false), CraftingResultCode.FURNACE_QUEUED, "timed order not queued");
+            helper.assertValueEqual(inventory.countItem(Items.RAW_IRON), 0, "order did not collect ore");
+            helper.assertValueEqual(inventory.countItem(Items.COAL), 0, "order did not collect selected coal");
+            helper.assertValueEqual(inventory.countItem(Items.OAK_PLANKS), 1, "order collected unselected planks");
+            helper.getLevel().setBlockAndUpdate(position, Blocks.AIR.defaultBlockState());
+            helper.runAtTickTime(8, () -> {
+                try {
+                    helper.assertValueEqual(inventory.countItem(Items.RAW_IRON), 1, "ore refund mismatch");
+                    helper.assertValueEqual(inventory.countItem(Items.COAL), 1, "selected coal refund mismatch");
+                    helper.assertValueEqual(inventory.countItem(Items.OAK_PLANKS), 1, "refund fabricated planks");
+                    helper.assertValueEqual(inventory.countItem(Items.IRON_INGOT), 0, "refunded order also delivered");
+                    helper.succeed();
+                } finally { cleanup(player); }
+            });
+        } catch (RuntimeException | AssertionError exception) { cleanup(player); throw exception; }
+    }
 
     @GameTest(batch = "furnace_jobs_persistence", templateNamespace = "minecraft", template = EMPTY, timeoutTicks = 80)
     public static void savedOrderPausesForNativeUseAndDeliversOverstackedOutputOnce(GameTestHelper helper) {

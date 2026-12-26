@@ -27,7 +27,9 @@ final class CraftWitnessValidator {
         // The codec ceiling protects representation only; honor the current world's smaller limit before allocating replay state.
         SearchBudget.requireStepLimit(maxPlanSteps);
         require(witness.steps().size() <= maxPlanSteps);
-        require(!request.partial());
+        // 现货可跳过炉步骤，合成格见证仍不能证明指定的燃料路径有效。此类请求须由服务端规划。
+        // Even if stock skips cooking, a grid witness cannot attest to the fuel path. Such requests require server planning.
+        require(!request.partial() && request.inputs().isEmpty());
         var ledger = new ResourceLedger(sources);
         var supported = recipes.planningInput().restrict(request.policy());
         var steps = new ArrayList<CraftPlan.Step>();

@@ -38,6 +38,7 @@ import net.minecraft.world.level.GameRules;
 import net.neoforged.neoforge.common.CommonHooks;
 import org.craftablemc.craftable.api.CraftingResultCode;
 import org.craftablemc.craftable.planner.CraftPlan;
+import org.craftablemc.craftable.planner.CraftRequest;
 import org.craftablemc.craftable.config.DirectPreparationPolicy;
 import org.craftablemc.craftable.config.CraftableServerConfig;
 import org.craftablemc.craftable.workstation.WorkstationCapability;
@@ -194,11 +195,19 @@ public final class CraftingRecipes {
      * Validate the chosen route against live authoritative behavior, never
      * search an alternative here. The pure model cannot authorize execution. */
     public boolean validate(CraftPlan plan) {
+        return validate(plan, CraftRequest.one(plan.target()));
+    }
+
+    public boolean validate(CraftPlan plan, CraftRequest request) {
+        if (!plan.target().equals(request.recipe())) return false;
+        if (!request.inputs().isEmpty() && !planningInput().validInputs(request)) return false;
         var heat = new java.util.EnumMap<WorkstationCapability, Integer>(WorkstationCapability.class);
         int cookingBatches = 0;
         for (var step : plan.steps()) {
             var entry = find(step.recipe().id());
             if (unavailable(entry) != null || entry.gridSize() != step.gridSize()) return false;
+            var route = step.path().equals("0") ? request.recipe() : request.selections().get(step.path());
+            if (route != null && !route.equals(entry.id())) return false;
             var actual = assemble(entry, step.path(), step.inputs());
             if (actual == null || !ItemStack.matches(actual.output(), step.output())
                     || !CraftPlan.stackKeys(actual.remainders()).equals(CraftPlan.stackKeys(step.remainders()))) return false;
@@ -208,6 +217,13 @@ public final class CraftingRecipes {
                 if (!furnace.requiresFuel()) continue; // assemble 已校验只有炉料。 / Assembly required a single cooking input.
                 int available = heat.getOrDefault(furnace.station(), 0);
                 var inputs = step.inputs();
+                var selected = request.fuel(step.path(), entry.id());
+                // 接水的熔岩桶也提供热量，必须和追加燃料一起复验。指定燃料且余热足够时只用空桶。
+                // A lava collector also fuels the step. With an explicit choice, residual heat needs only an empty bucket.
+                if (selected != null && entry.collectsWater()) {
+                    boolean useLava = available < furnace.ticks() && selected.equals(BuiltInRegistries.ITEM.getKey(Items.LAVA_BUCKET));
+                    if (inputs.get(1).is(Items.LAVA_BUCKET) != useLava) return false;
+                }
                 if (entry.collectsWater() && inputs.get(1).is(Items.LAVA_BUCKET)) {
                     int live = furnace.burnTicks(inputs.get(1));
                     var frozen = index.fuels.get(furnace.station()).values().get(Items.LAVA_BUCKET);
@@ -215,6 +231,8 @@ public final class CraftingRecipes {
                     available += live;
                 }
                 for (int slot = entry.inputSlots(); slot < inputs.size(); slot++) {
+                    if (available >= furnace.ticks() || selected != null
+                            && !selected.equals(BuiltInRegistries.ITEM.getKey(inputs.get(slot).getItem()))) return false;
                     int live = furnace.burnTicks(inputs.get(slot));
                     var frozen = index.fuels.get(furnace.station()).values().get(inputs.get(slot).getItem());
                     if (frozen == null || frozen.ticks() != live) return false;

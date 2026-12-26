@@ -6,6 +6,8 @@ import java.util.List;
 import java.util.Map;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.Ingredient;
 import org.craftablemc.craftable.api.CraftingResultCode;
 import org.craftablemc.craftable.recipe.CraftingRecipes;
 import org.craftablemc.craftable.recipe.PlanningInput;
@@ -152,8 +154,15 @@ public record PlanView(CraftingResultCode code, boolean workbench, boolean compl
      * Neither contributes to review or settlement. */
     public record Node(String path, List<ItemStack> needs, List<ItemStack> made,
             List<ResourceLocation> recipes, boolean explanation, boolean alternatives, String reference,
-            ItemStack estimated, int toProduce) {
+            ItemStack estimated, int toProduce, FuelPreview fuel) {
+        public Node(String path, List<ItemStack> needs, List<ItemStack> made,
+                List<ResourceLocation> recipes, boolean explanation, boolean alternatives, String reference,
+                ItemStack estimated, int toProduce) {
+            this(path, needs, made, recipes, explanation, alternatives, reference, estimated, toProduce, null);
+        }
         public Node {
+            if (fuel != null && (!explanation || recipes.size() != 1 || !reference.isEmpty()))
+                throw new IllegalArgumentException("Fuel preview without a unique explanatory step");
             if (!DISPLAY_PATH.matcher(path).matches() || needs.size() > 16 || made.size() > 16 || recipes.size() > 16)
                 throw new IllegalArgumentException("Invalid display node");
             if (!reference.isEmpty() && (!DISPLAY_PATH.matcher(reference).matches() || reference.equals(path)))
@@ -233,6 +242,20 @@ public record PlanView(CraftingResultCode code, boolean workbench, boolean compl
             }
         }
         return Map.copyOf(groups);
+    }
+
+    // null 表示没有可靠分配。空列表表示余热已够。说明用库存从不写进实际步骤和审阅身份。
+    // Null means unassigned, an empty list means residual heat. Neither is an operation or review evidence.
+    public record FuelPreview(List<ItemStack> stock, ItemStack shortage) {
+        public FuelPreview {
+            if (shortage.getCount() > SearchBudget.HARD_MAX_STEPS * 8 || stock.size() > 16
+                    || stock.stream().anyMatch(s -> s.isEmpty() || s.getCount() > SearchBudget.HARD_MAX_STEPS * 8))
+                throw new IllegalArgumentException("Invalid fuel preview");
+            stock = CraftPlan.copies(stock);
+            shortage = shortage.copy();
+        }
+        @Override public List<ItemStack> stock() { return CraftPlan.copies(stock); }
+        @Override public ItemStack shortage() { return shortage.copy(); }
     }
 
     public record Operation(ResourceLocation recipe, String path, List<ItemStack> inputs,
@@ -333,8 +356,23 @@ public record PlanView(CraftingResultCode code, boolean workbench, boolean compl
                 var stock = new ArrayList<ItemStack>();
                 available.forEach(s -> ResourceLedger.merge(stock, s));
                 consumed.forEach(s -> takeStock(stock, net.minecraft.world.item.crafting.Ingredient.of(s), s.getCount()));
-                if (!explain(catalog, request, nodes, root, "0", new java.util.HashSet<>(), 0, stock, request.batches()))
+                var fuel = new FuelSketch(catalog, request);
+                if (!explain(catalog, request, nodes, root, "0", new java.util.HashSet<>(), 0, stock, request.batches(), fuel))
                     return limited(catalog);
+                if (result.completeSearch() && (result.code() == CraftingResultCode.MISSING_INGREDIENTS
+                        || result.code() == CraftingResultCode.MISSING_FUEL || result.code() == CraftingResultCode.PARTIAL_CREATED)) {
+                    fuel.allocate(stock, operations).forEach((path, supply) -> {
+                        nodes.get(path).fuel = supply;
+                        var containers = fuel.containers(path);
+                        if (containers != null) {
+                            var bucket = nodes.get(path + ".1");
+                            bucket.needs.clear();
+                            bucket.needs.addAll(containers.needed());
+                            bucket.alternatives = false;
+                            bucket.actual = containers.covered();
+                        }
+                    });
+                }
             }
         }
         if (result.missing().size() > MAX_MISSING) return limited(catalog);
@@ -348,7 +386,7 @@ public record PlanView(CraftingResultCode code, boolean workbench, boolean compl
             int share = !estimate.isEmpty() && value.explainsSupplyFrom(source) ? value.supplied : 0;
             projectedNodes.add(new Node(entry.getKey(), value.needs, value.made, value.recipes,
                     !value.actual, value.alternatives, value.reference,
-                    value == source ? estimate : ItemStack.EMPTY, share));
+                    value == source ? estimate : ItemStack.EMPTY, share, value.fuel));
         }
         return new PlanView(result.code(), catalog.workbench(), true, plan == null ? 0 : plan.completedBatches(),
                 projectedNodes,
@@ -357,10 +395,20 @@ public record PlanView(CraftingResultCode code, boolean workbench, boolean compl
     }
 
     private static boolean explain(PlanningInput catalog, CraftRequest request, Map<String, MutableNode> nodes,
-            CraftingRecipes.Entry entry, String path, java.util.Set<ResourceLocation> active, int depth, List<ItemStack> stock, int batches) {
+            CraftingRecipes.Entry entry, String path, java.util.Set<ResourceLocation> active, int depth, List<ItemStack> stock,
+            int batches, FuelSketch fuel) {
         if (depth >= SearchBudget.MAX_DEPTH || !active.add(entry.id())) return true; // 如实保留解释叶节点。 / Honest explanatory leaf.
-        for (var requirement : entry.requirements()) {
-            String childPath = path + "." + requirement.slot();
+        for (var original : entry.requirements()) {
+            String childPath = path + "." + original.slot();
+            var chosen = request.selections().get(childPath);
+            var target = chosen == null ? null : catalog.find(chosen);
+            var ingredient = original.ingredient();
+            if (entry.collectsWater() && original.slot() == 1)
+                ingredient = CraftSearch.waterContainer(request, path, entry, ingredient, 0);
+            // 先收紧备选，避免现有煤炭挡住玩家指定的木炭路线。与真实需求匹配保持一致。
+            // Narrow OR inputs before stock allocation, so coal cannot hide an explicitly chosen charcoal route.
+            if (target != null && !ingredient.isCustom() && ingredient.test(target.output())) ingredient = Ingredient.of(target.output());
+            var requirement = new CraftingRecipes.Requirement(original.slot(), ingredient);
             var child = node(nodes, childPath);
             if (child == null) return false;
             if (child.fixed) {
@@ -382,7 +430,10 @@ public record PlanView(CraftingResultCode code, boolean workbench, boolean compl
             child.needs.clear();
             child.needs.addAll(java.util.Arrays.stream(requirement.ingredient().getItems()).limit(16)
                     .map(s -> s.copyWithCount(child.demanded)).toList());
-            var chosen = request.selections().get(childPath);
+            // 接水时先等整单的余热次序确定，再分配空桶和熔岩桶。
+            // A lava pin depends on carried heat. Allocate both container roles together in cooking order.
+            if (entry.collectsWater() && original.slot() == 1 && request.fuel(path, entry.id()) != null
+                    && ingredient.test(new ItemStack(Items.LAVA_BUCKET))) continue;
             boolean shared = false;
             for (var source : nodes.entrySet()) {
                 if (child.demanded != batches || !source.getValue().fixed || related(source.getKey(), childPath)
@@ -470,7 +521,7 @@ public record PlanView(CraftingResultCode code, boolean workbench, boolean compl
                 if (upstreamBatches > 0) {
                     source.hypotheticalBatches = Math.addExact(source.hypotheticalBatches, upstreamBatches);
                     if (!explain(catalog, request, nodes, producer, sourcePath, active,
-                            sourcePath.split("\\.").length - 1, stock, upstreamBatches)) return false;
+                            sourcePath.split("\\.").length - 1, stock, upstreamBatches, fuel)) return false;
                     ResourceLedger.merge(source.remaining, producer.output().copyWithCount(
                             Math.multiplyExact(upstreamBatches, producer.output().getCount())));
                 }
@@ -482,6 +533,12 @@ public record PlanView(CraftingResultCode code, boolean workbench, boolean compl
                 if (supply != null) child.reference = sourcePath;
             }
         }
+        if (entry.furnace() != null && entry.furnace().requiresFuel()) {
+            var bucket = entry.collectsWater() ? nodes.get(path + ".1") : null;
+            int lava = bucket == null || !bucket.actual || bucket.alternatives ? 0
+                    : Math.toIntExact(count(bucket.needs, Ingredient.of(Items.LAVA_BUCKET)));
+            fuel.demand(path, entry, batches, lava);
+        }
         active.remove(entry.id());
         return true;
     }
@@ -491,7 +548,8 @@ public record PlanView(CraftingResultCode code, boolean workbench, boolean compl
     }
 
     private static boolean hasChildSelection(CraftRequest request, String path) {
-        return request.selections().keySet().stream().anyMatch(p -> p.startsWith(path + "."));
+        return request.selections().keySet().stream().anyMatch(p -> p.startsWith(path + "."))
+                || request.inputs().keySet().stream().anyMatch(key -> key.path().equals(path));
     }
 
     /** 已用掉的回收装备不能支撑下一份铁粒。 / Gear already counted by the sketch cannot supply the next nugget. */
@@ -604,6 +662,7 @@ public record PlanView(CraftingResultCode code, boolean workbench, boolean compl
         MutableNode supply;
         int supplied;
         CraftingRecipes.Entry hypothetical;
+        FuelPreview fuel;
         String reference = "";
 
         // 同一路径多次访问时，只有所有缺口都能追溯到同一来源才展示预计分配。
