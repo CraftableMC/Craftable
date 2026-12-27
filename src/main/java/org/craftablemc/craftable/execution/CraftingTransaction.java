@@ -49,7 +49,7 @@ final class CraftingTransaction {
         if (!player.serverLevel().dimension().equals(snapshot.dimension())) return CraftingResultCode.ENVIRONMENT_CHANGED;
         var stations = new EnumMap<WorkstationCapability, WorkstationEndpoint>(WorkstationCapability.class);
         var work = new ArrayList<FurnaceJobs.Work>();
-        var failure = cookingWork(player, plan, snapshot, stations, work);
+        var failure = ProcessingStations.select(player, plan, snapshot, stations, work);
         if (failure != null) return failure;
         if (timed && (failure = FurnaceJobs.startFailure(player, work)) != null) return failure;
         if (timed && !deferredFitsEmpty(player, plan)) return CraftingResultCode.NO_OUTPUT_SPACE;
@@ -91,7 +91,8 @@ final class CraftingTransaction {
                 var completed = plan.steps().stream().map(step -> new FurnaceJobs.CompletedStep(
                         step.recipe().id(), step.gridSize(), step.inputs(), step.output())).toList();
                 if (!player.serverLevel().dimension().equals(snapshot.dimension())
-                        || stations.values().stream().anyMatch(endpoint -> !endpoint.isStillAvailable(player))) throw new Rejected();
+                        || stations.values().stream().anyMatch(endpoint -> ProcessingStations.availability(player, endpoint)
+                                != WorkstationEndpoint.Availability.AVAILABLE)) throw new Rejected();
                 failed = FurnaceJobs.submit(player, work, paid, produced, cookingRewards(plan), completed);
                 if (failed != CraftingResultCode.FURNACE_QUEUED) throw new Rejected();
                 return CraftingResultCode.FURNACE_QUEUED;
@@ -153,37 +154,6 @@ final class CraftingTransaction {
         var paid = plan.extractions().stream().map(input -> input.expected().copyWithCount(input.count())).toList();
         return MainInventoryInsertion.fit(empty, maximum, plan.primary(), plan.surplus(), false).failure() == null
                 && MainInventoryInsertion.fit(empty, maximum, paid, List.of(), false).failure() == null;
-    }
-
-    /** 仅在本次扫描授权的候选里选站，同单同能力复用一台。预览不持有工位。
-     * Pick from this scan's authorized endpoints. Each order binds one station per capability, never at preview. */
-    private static CraftingResultCode cookingWork(ServerPlayer player, CraftPlan plan, EnvironmentSnapshot snapshot,
-            EnumMap<WorkstationCapability, WorkstationEndpoint> stations, List<FurnaceJobs.Work> work) {
-        for (var step : plan.steps()) {
-            if (step.gridSize() != 1) continue;
-            var station = CraftingRecipes.processingStation(step.recipe().value());
-            if (station == null) return CraftingResultCode.ENVIRONMENT_CHANGED;
-            var selected = stations.get(station);
-            if (selected == null) {
-                boolean busy = (snapshot.inactiveStations() & station.bit()) != 0;
-                for (var endpoint : snapshot.workstations()) {
-                    if (endpoint.capability() != station) continue;
-                    var availability = endpoint.availability(player);
-                    if (availability == WorkstationEndpoint.Availability.HIDDEN) continue;
-                    if (availability == WorkstationEndpoint.Availability.INACTIVE || FurnaceJobs.reserved(player, endpoint)) {
-                        busy = true;
-                        continue;
-                    }
-                    selected = endpoint;
-                    break;
-                }
-                if (selected == null) return busy ? CraftingResultCode.FURNACE_BUSY : CraftingResultCode.ENVIRONMENT_CHANGED;
-                stations.put(station, selected);
-            }
-            var furnace = FurnaceRecipe.of(step.recipe().value());
-            if (furnace != null) work.add(new FurnaceJobs.Work(selected.position(), station, furnace.ticks()));
-        }
-        return null;
     }
 
     private static List<FurnaceJobs.Reward> cookingRewards(CraftPlan plan) {

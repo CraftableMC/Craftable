@@ -62,6 +62,8 @@ public record WorkstationEndpoint(
         if (!capability.timedProcessing()) return true;
         if (FurnaceWorkstation.capability(level, position) != capability) return false;
         if (observed != null && !observed.refersTo(chunk.getBlockEntities().get(position))) return false;
+        // 自定义酿造可能覆盖原版结果，提交时也要检查。 / Custom brewing can override vanilla results, even at commit.
+        if (capability == WorkstationCapability.BREWING_STAND && !level.potionBrewing().getRecipes().isEmpty()) return false;
         if (capability == WorkstationCapability.CAMPFIRE) return player.canInteractWithBlock(position, 4);
         var entity = chunk.getBlockEntities().get(position);
         return entity instanceof BaseContainerBlockEntity container && container.stillValid(player)

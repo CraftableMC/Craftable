@@ -59,7 +59,7 @@ public final class CraftingSessions {
         boolean workbench = world.supports(WorkstationCapability.CRAFTING_3X3)
                 || player.containerMenu instanceof net.minecraft.world.inventory.CraftingMenu;
         var rules = CraftableServerConfig.craftingRules();
-        int unavailable = FurnaceJobs.unavailableStations(player, world);
+        int unavailable = ProcessingStations.unavailableMask(player, world);
         var recipes = new org.craftablemc.craftable.recipe.CraftingRecipes(player, workbench,
                 rules.directPreparation(), world.furnaceMask(), rules.maxFurnaceBatches(), unavailable);
         if (owner.recipeIdentity.get() != recipes.generation()) {

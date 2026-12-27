@@ -240,14 +240,14 @@ public final class FurnaceJobsGameTests {
             // 选择页只看本次获准的工位。替换触发退料后，不应把原订单的占用提示留给新工位。
             // Only authorized stations may be flagged. A replacement must lose the reservation hint once the refund starts.
             var stations = List.of(new WorkstationEndpoint("fixture", capability, position));
-            helper.assertValueEqual(FurnaceJobs.reservedStations(other, List.of()), 0, "reservation revealed an absent station");
-            helper.assertValueEqual(FurnaceJobs.reservedStations(other, stations), capability.bit(), "reserved station looked idle");
+            helper.assertValueEqual(ProcessingStations.busyMask(other, List.of()), 0, "reservation revealed an absent station");
+            helper.assertValueEqual(ProcessingStations.busyMask(other, stations), capability.bit(), "reserved station looked idle");
             helper.getLevel().setBlockAndUpdate(position, Blocks.AIR.defaultBlockState());
             helper.getLevel().setBlockAndUpdate(position, replacement);
             helper.runAtTickTime(4, () -> check(player, () -> {
                 helper.assertTrue(job(player).getBoolean("Refund"), "same-position replacement inherited the old order");
                 helper.assertTrue(FurnaceJobs.canStart(other, work), "refund waiting for space kept station reserved");
-                helper.assertValueEqual(FurnaceJobs.reservedStations(other, stations), 0, "replacement appeared reserved");
+                helper.assertValueEqual(ProcessingStations.busyMask(other, stations), 0, "replacement appeared reserved");
                 helper.assertValueEqual(player.getInventory().countItem(output.getItem()), 0, "destroyed workstation delivered products");
                 for (int slot = 0; slot < paid.size(); slot++) {
                     helper.assertValueEqual(player.getInventory().countItem(paid.get(slot).getItem()), 0,

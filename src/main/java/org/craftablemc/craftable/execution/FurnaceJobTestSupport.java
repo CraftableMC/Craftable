@@ -3,41 +3,33 @@ package org.craftablemc.craftable.execution;
 import java.util.List;
 import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.saveddata.SavedData;
+import net.neoforged.neoforge.common.ModConfigSpec;
 import net.neoforged.neoforge.common.NeoForge;
+import org.craftablemc.craftable.config.ConfigSettings;
+import org.craftablemc.craftable.config.CraftableServerConfig;
 
 /** 测试用存档边界。按真实归属和订单 ID 核对存档，不依赖运行时的索引结构。
  * Test the persisted owner and order IDs independently of the live index structure. */
 final class FurnaceJobTestSupport {
-    private static final String DATA_ID = "craftable_furnace_jobs";
-
     private FurnaceJobTestSupport() {}
 
-    private static SavedData state(ServerPlayer player) {
-        try {
-            var method = FurnaceJobs.class.getDeclaredMethod("state", net.minecraft.server.MinecraftServer.class);
-            method.setAccessible(true);
-            return (SavedData) method.invoke(null, player.getServer());
-        } catch (ReflectiveOperationException exception) { throw new AssertionError(exception); }
+    static ModConfigSpec.BooleanValue compression() {
+        return ConfigSettings.values(CraftableServerConfig.SPEC).stream()
+                .filter(value -> value.getPath().equals(List.of("crafting", "timeCompression")))
+                .map(ModConfigSpec.BooleanValue.class::cast).findFirst().orElseThrow();
     }
 
     static CompoundTag serialized(ServerPlayer player) {
-        return state(player).save(new CompoundTag(), player.registryAccess());
+        return TimedOrderStore.get(player.getServer()).save(new CompoundTag(), player.registryAccess());
     }
 
     static void reload(ServerPlayer player, CompoundTag tag) {
-        try {
-            var storage = player.getServer().overworld().getDataStorage();
-            var state = state(player);
-            var load = state.getClass().getDeclaredMethod("load", CompoundTag.class, HolderLookup.Provider.class);
-            load.setAccessible(true);
-            storage.set(DATA_ID, (SavedData) load.invoke(null, tag, player.registryAccess()));
-        } catch (ReflectiveOperationException exception) { throw new AssertionError(exception); }
+        var storage = player.getServer().overworld().getDataStorage();
+        storage.set(TimedOrderStore.DATA_ID, TimedOrderStore.load(tag, player.registryAccess()));
     }
 
     static List<CompoundTag> orders(ServerPlayer player) {
@@ -56,7 +48,7 @@ final class FurnaceJobTestSupport {
         if (before.getList("Jobs", Tag.TAG_COMPOUND).removeIf(record ->
                 player.getUUID().equals(((CompoundTag) record).getUUID("Owner")))) {
             reload(player, before);
-            state(player).setDirty();
+            TimedOrderStore.get(player.getServer()).setDirty();
         }
     }
 

@@ -1,6 +1,7 @@
 package org.craftablemc.craftable.execution;
 
 import static org.craftablemc.craftable.execution.FurnaceJobTestSupport.cleanup;
+import static org.craftablemc.craftable.execution.FurnaceJobTestSupport.compression;
 import static org.craftablemc.craftable.execution.FurnaceJobTestSupport.orders;
 import static org.craftablemc.craftable.workstation.WorkstationCapability.FURNACE;
 
@@ -15,13 +16,10 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.FurnaceBlockEntity;
-import net.neoforged.neoforge.common.ModConfigSpec;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import org.craftablemc.craftable.Craftable;
 import org.craftablemc.craftable.api.CraftingResultCode;
-import org.craftablemc.craftable.config.ConfigSettings;
-import org.craftablemc.craftable.config.CraftableServerConfig;
 import org.craftablemc.craftable.environment.EnvironmentSnapshotService;
 import org.craftablemc.craftable.network.CraftingDetailPayloads;
 import org.craftablemc.craftable.planner.CraftRequest;
@@ -69,8 +67,8 @@ public final class FurnaceAdmissionGameTests {
             // Reserve the first scanned furnace, then check both orders of the same endpoints.
             helper.assertValueEqual(create(other), CraftingResultCode.FURNACE_QUEUED, "other owner's order");
             var stations = EnvironmentSnapshotService.fresh(owner).workstations();
-            helper.assertValueEqual(FurnaceJobs.reservedStations(owner, stations) & FURNACE.bit(), 0, "first reservation masked peer");
-            helper.assertValueEqual(FurnaceJobs.reservedStations(owner, stations.reversed()) & FURNACE.bit(), 0, "scan order mattered");
+            helper.assertValueEqual(ProcessingStations.busyMask(owner, stations) & FURNACE.bit(), 0, "first reservation masked peer");
+            helper.assertValueEqual(ProcessingStations.busyMask(owner, stations.reversed()) & FURNACE.bit(), 0, "scan order mattered");
             assertAvailable(helper, owner, true);
             helper.assertValueEqual(confirm(owner, preview(owner)), CraftingResultCode.FURNACE_QUEUED, "peer unavailable");
             helper.assertValueEqual(position(orders(other).getFirst()), a, "wrong first station");
@@ -107,6 +105,32 @@ public final class FurnaceAdmissionGameTests {
             assertAvailable(helper, owner, true);
             helper.assertValueEqual(create(owner), CraftingResultCode.FURNACE_QUEUED, "free A masked by occupied B");
             assertPaid(helper, owner, 2);
+        });
+    }
+
+    @GameTest(batch = "furnace_admission_identity", templateNamespace = "minecraft", template = EMPTY)
+    public static void aReplacementNeedsFreshDiscoveryBeforeDebit(GameTestHelper helper) {
+        withFurnaces(helper, (owner, other, a, b) -> {
+            var level = helper.getLevel();
+            level.setBlockAndUpdate(b, Blocks.AIR.defaultBlockState());
+            var original = level.getBlockEntity(a);
+            var snapshot = EnvironmentSnapshotService.fresh(owner);
+            var prepared = CraftingService.prepare(owner, STONE, snapshot, budget());
+            var plan = prepared.result().plan().orElseThrow();
+            // 确认入口会重扫并可合法选中新炉。直接复用扣料前的那份扫描，才能验证原位换炉失效。
+            // Confirmation rescans and may legitimately pick the new furnace. Exercise the old debit snapshot directly.
+            level.setBlockAndUpdate(a, Blocks.AIR.defaultBlockState());
+            level.setBlockAndUpdate(a, Blocks.FURNACE.defaultBlockState());
+            helper.assertTrue(level.getBlockEntity(a) instanceof FurnaceBlockEntity replacement && replacement != original,
+                    "fixture did not replace the furnace");
+            helper.assertValueEqual(CraftingTransaction.execute(owner, plan, snapshot, prepared.delivery(), false),
+                    CraftingResultCode.ENVIRONMENT_CHANGED, "replacement inherited a stale station binding");
+            assertPaid(helper, owner, 0);
+            helper.assertTrue(orders(owner).isEmpty(), "stale binding left a reservation");
+            helper.assertValueEqual(confirm(owner, preview(owner)), CraftingResultCode.FURNACE_QUEUED,
+                    "fresh review could not use the replacement");
+            helper.assertValueEqual(position(orders(owner).getFirst()), a, "fresh review used another furnace");
+            assertPaid(helper, owner, 1);
         });
     }
 
@@ -153,9 +177,7 @@ public final class FurnaceAdmissionGameTests {
     // 只在同一次同步调用内改规则，用真实扫描顺序确定 A 和 B。清理先恢复原值，不跨 tick 留配置。
     // Change the rule only for this synchronous call. Name A and B by actual scan order and restore the setting before returning.
     private static void withFurnaces(GameTestHelper helper, Inspection checks) {
-        var compression = ConfigSettings.values(CraftableServerConfig.SPEC).stream()
-                .filter(value -> value.getPath().equals(List.of("crafting", "timeCompression")))
-                .map(ModConfigSpec.BooleanValue.class::cast).findFirst().orElseThrow();
+        var compression = compression();
         var previous = compression.getRaw();
         var owner = PlanningTestSupport.player(helper);
         var other = PlanningTestSupport.player(helper);

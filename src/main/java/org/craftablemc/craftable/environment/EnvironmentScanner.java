@@ -126,13 +126,7 @@ final class EnvironmentScanner {
             else if (block == Blocks.BREWING_STAND) station = WorkstationCapability.BREWING_STAND;
             else if (block == Blocks.CAMPFIRE || block == Blocks.SOUL_CAMPFIRE) station = WorkstationCapability.CAMPFIRE;
             if (station != null) {
-                // 自定义酿造可能覆盖原版结果，因此只有纯原版配方表才提供这项虚拟能力。
-                // Custom brewing can override vanilla results. Offer virtual brewing only for the vanilla table.
-                if (station == WorkstationCapability.BREWING_STAND && !level.potionBrewing().getRecipes().isEmpty()) continue;
-                var endpoint = WorkstationEndpoint.observe(workstationEndpointId(level, pos, station), station, pos, level);
-                var availability = endpoint.availability(player);
-                if (availability == WorkstationEndpoint.Availability.AVAILABLE) workstations.add(endpoint);
-                else if (availability == WorkstationEndpoint.Availability.INACTIVE) inactiveStations |= station.bit();
+                inactiveStations |= collectStation(player, level, pos, station, workstations);
                 continue;
             }
 
@@ -148,11 +142,7 @@ final class EnvironmentScanner {
             // 与容器共用锁和实际可用性检查，但只有空闲且真正 ticking 的原版炉提供处理能力。
             // Reuse lock/usability checks; only idle, actually ticking vanilla furnaces provide processing capability.
             var cooking = FurnaceWorkstation.capability(level, pos);
-            if (cooking != null && FurnaceWorkstation.ticking(level, pos) && FurnaceWorkstation.idle(level, pos)) {
-                workstations.add(WorkstationEndpoint.observe(workstationEndpointId(level, pos, cooking), cooking, pos, level));
-            } else if (cooking != null && level.getWorldBorder().isWithinBounds(pos)) {
-                inactiveStations |= cooking.bit();
-            }
+            if (cooking != null) inactiveStations |= collectStation(player, level, pos, cooking, workstations);
 
             endpoints.add(new ContainerEndpoint(
                     blockEndpointId(level, pos),
@@ -183,6 +173,14 @@ final class EnvironmentScanner {
                 endpoints,
                 workstations,
                 inactiveStations);
+    }
+
+    private static int collectStation(ServerPlayer player, ServerLevel level, BlockPos pos,
+            WorkstationCapability station, List<WorkstationEndpoint> stations) {
+        var endpoint = WorkstationEndpoint.observe(workstationEndpointId(level, pos, station), station, pos, level);
+        var availability = endpoint.availability(player);
+        if (availability == WorkstationEndpoint.Availability.AVAILABLE) stations.add(endpoint);
+        return availability == WorkstationEndpoint.Availability.INACTIVE ? station.bit() : 0;
     }
 
     private static void addChest(

@@ -55,7 +55,7 @@ public final class CraftingService {
                 // 普通 C 不会加载详情的节点和操作类型，专服首次审阅仍需在原预算内生成整张图。
                 // Plain C does not link view nodes or operations. The first dedicated review still owes a full view on budget.
                 PlanView.class, SearchBudget.class, SearchResult.class, CraftingService.class, MainInventoryInsertion.class,
-                CraftingTransaction.class, CraftingInput.Positioned.EMPTY.input().getClass())) {
+                CraftingTransaction.class, ProcessingStations.class, CraftingInput.Positioned.EMPTY.input().getClass())) {
             type.getDeclaredConstructors();
             for (var nested : type.getDeclaredClasses()) nested.getDeclaredConstructors();
         }
@@ -287,7 +287,7 @@ public final class CraftingService {
         var effective = restrictRequest(requested, rules);
         if (effective.batches() > rules.maxBatches()) throw new IllegalArgumentException("Batch limit");
         var recipes = new CraftingRecipes(player, workbench(player, world), rules.directPreparation().restrict(effective.policy()),
-                world.furnaceMask(), rules.maxFurnaceBatches(), FurnaceJobs.unavailableStations(player, world));
+                world.furnaceMask(), rules.maxFurnaceBatches(), ProcessingStations.unavailableMask(player, world));
         witnessValidations++;
         CraftPlan plan;
         try { plan = CraftWitnessValidator.validate(recipes, effective, witness, browsing.sources(), budget, rules.maxPlanSteps()); }
@@ -349,7 +349,7 @@ public final class CraftingService {
         var rules = CraftableServerConfig.craftingRules();
         CraftRequest effective = restrictRequest(requested, rules);
         var recipes = new CraftingRecipes(player, workbench(player, snapshot), rules.directPreparation().restrict(effective.policy()),
-                snapshot.furnaceMask(), rules.maxFurnaceBatches(), FurnaceJobs.unavailableStations(player, snapshot));
+                snapshot.furnaceMask(), rules.maxFurnaceBatches(), ProcessingStations.unavailableMask(player, snapshot));
         if (effective.batches() > rules.maxBatches()) {
             return new Prepared(SearchResult.blocked(CraftingResultCode.SEARCH_BUDGET_EXCEEDED), effective,
                     recipes, rules, MainInventoryInsertion.Delivery.failed(CraftingResultCode.SEARCH_BUDGET_EXCEEDED));

@@ -213,6 +213,16 @@ public final class ConcurrentFurnaceJobsGameTests {
             helper.assertValueEqual(owner.getInventory().countItem(Items.COAL), 1, "limit consumed fuel");
             helper.assertValueEqual(orders(owner).size(), 8, "limit replaced an existing order");
             helper.assertTrue(FurnaceJobs.canStart(peer, work), "another owner inherited the first player's limit");
+            // 运行时不再接第九单，旧档中已收料的第九单仍须保留，并且不能触发全服隔离。
+            // The admission limit rejects new work, never an already paid ninth job recovered from a save.
+            var ninth = copyOrder(ready, owner.getUUID());
+            jobs.add(ninth);
+            reload(owner, saved);
+            reload(owner, serialized(owner));
+            helper.assertValueEqual(orders(owner).size(), 9, "runtime cap discarded a paid order");
+            helper.assertValueEqual(orderTag(serialized(owner), ninth.getUUID("Id")), ninth, "legacy job changed on reload");
+            helper.assertValueEqual(FurnaceJobs.orderLimit(owner), CraftingResultCode.FURNACE_ORDER_LIMIT, "over-limit owner admitted");
+            helper.assertTrue(FurnaceJobs.canStart(peer, work), "over-limit legacy orders blocked other players");
             while (jobs.size() < 64) jobs.add(copyOrder(ready, UUID.randomUUID()));
             reload(owner, saved);
             helper.assertValueEqual(FurnaceJobs.startFailure(peer, work), CraftingResultCode.FURNACE_ORDER_LIMIT, "server limit");
