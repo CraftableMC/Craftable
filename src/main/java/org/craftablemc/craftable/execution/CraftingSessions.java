@@ -21,6 +21,7 @@ import org.craftablemc.craftable.workstation.WorkstationCapability;
  * Weak container identities bind browsing; menu identity invalidates state, never bypasses fresh authorized discovery.
  */
 public final class CraftingSessions {
+    public static final int CONFIRMATION_TICKS = 200;
     private static final Map<UUID, State> STATES = new HashMap<>();
     private CraftingSessions() {}
 
@@ -302,7 +303,7 @@ public final class CraftingSessions {
         if (plan == null || !prepared.result().completeSearch() && plan.partial()) return new UUID(0, 0);
         UUID token = UUID.randomUUID();
         state.confirmation = new Confirmation(token, player.containerMenu, player.level().dimension(),
-                player.level().getGameTime() + 200, prepared.request(), prepared.rules(),
+                player.level().getGameTime() + CONFIRMATION_TICKS, prepared.request(), prepared.rules(),
                 prepared.recipes().generation(), fingerprint(plan, prepared.delivery().drops()), witness);
         return token;
     }

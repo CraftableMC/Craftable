@@ -84,6 +84,7 @@ public final class InventoryClientSmoke {
         VERIFY_FURNACE_PROGRESS,
         VERIFY_MULTIPLE_ORDERS,
         VERIFY_ORDER_CAPACITY,
+        VERIFY_FALLBACK_ORDERS,
         VERIFY_FUEL_CHOICE,
         VERIFY_PROCESSING_STATIONS,
         VERIFY_STATION_TABS,
@@ -107,6 +108,7 @@ public final class InventoryClientSmoke {
     private static final FeedbackToastScenario feedbackToast = new FeedbackToastScenario();
     private static final FurnaceProgressScenario furnaceProgress = new FurnaceProgressScenario();
     private static final ParallelOrderScenario orders = new ParallelOrderScenario();
+    private static final FallbackOrderScenario fallback = new FallbackOrderScenario();
     private static final OrderCapacityScenario capacity = new OrderCapacityScenario();
     private static final FuelChoiceScenario fuelChoice = new FuelChoiceScenario();
     private static final ProcessingStationScenario processingStations = new ProcessingStationScenario();
@@ -148,6 +150,7 @@ public final class InventoryClientSmoke {
             if (++age > 600) throw new AssertionError("Timeout at step " + step
                     + (step == Step.VERIFY_FURNACE_PROGRESS ? " " + furnaceProgress.waitingFor()
                     : step == Step.VERIFY_MULTIPLE_ORDERS ? " " + orders.waitingFor()
+                    : step == Step.VERIFY_FALLBACK_ORDERS ? " " + fallback.waitingFor()
                     : step == Step.VERIFY_ORDER_CAPACITY ? " " + capacity.waitingFor()
                     : step == Step.VERIFY_CHUNK_ORDERS ? " " + chunkOrders.waitingFor()
                     : step == Step.VERIFY_FUEL_CHOICE ? " " + fuelChoice.waitingFor() : ""));
@@ -477,6 +480,9 @@ public final class InventoryClientSmoke {
                 advance(Step.VERIFY_ORDER_CAPACITY);
             } else if (step == Step.VERIFY_ORDER_CAPACITY) {
                 if (!capacity.tick(mc)) return;
+                advance(Step.VERIFY_FALLBACK_ORDERS);
+            } else if (step == Step.VERIFY_FALLBACK_ORDERS) {
+                if (!fallback.tick(mc)) return;
                 advance(Step.VERIFY_FUEL_CHOICE);
             } else if (step == Step.VERIFY_FUEL_CHOICE) {
                 if (!fuelChoice.tick(mc)) return;
@@ -499,6 +505,7 @@ public final class InventoryClientSmoke {
             try { lateConfirmation.close(); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             try { furnaceProgress.close(); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             try { orders.close(mc); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
+            try { fallback.close(mc); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             try { capacity.close(mc); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             try { chunkOrders.close(mc); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             try { processingStations.close(mc); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }

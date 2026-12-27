@@ -255,6 +255,7 @@
   "screen.craftable.plan.automatic": "恢复自动选择",
   "screen.craftable.plan.selected": "当前选用的做法",
   "screen.craftable.plan.selection_limit": "选择的配方太多，请将部分配方恢复为自动选择。",
+  "screen.craftable.plan.refresh_review": "请刷新以重新检查合成方案。",
   "screen.craftable.plan.unknown_result": "尚未收到合成结果，请检查背包后刷新。",
   "screen.craftable.plan.completed": "合成完成。",
   "screen.craftable.plan.inputs": "消耗材料",

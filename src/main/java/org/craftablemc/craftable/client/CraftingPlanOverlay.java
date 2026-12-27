@@ -29,6 +29,7 @@ import org.craftablemc.craftable.client.recipebook.RecipeBookProjection;
 import org.craftablemc.craftable.client.recipebook.ClientBrowsePlanner;
 import org.craftablemc.craftable.config.CraftableClientConfig;
 import org.craftablemc.craftable.execution.CraftingService;
+import org.craftablemc.craftable.execution.CraftingSessions;
 import org.craftablemc.craftable.network.CraftingDetailPayloads;
 import org.craftablemc.craftable.network.CreateRecipeResultPayload;
 import org.craftablemc.craftable.planner.CraftPlan;
@@ -73,7 +74,19 @@ public final class CraftingPlanOverlay extends Screen {
     private long displayedWitnessScope = -1;
     private long resourceScope = -1;
     private long unavailableSince;
-    private boolean fallbackUsed;
+    private boolean fallbackUsed, fallbackNormalized;
+    private long sentTick;
+    private FallbackReview fallbackReview;
+
+    // 从发请求起保守计时，延迟不能延长审阅。服务端仍按自己的游戏时间验令牌。
+    // Start at dispatch so latency never extends the review. The server still checks its own game clock.
+    private record FallbackReview(long tick, long nanos) {
+        boolean expired(long now) {
+            return now < tick || now - tick >= CraftingSessions.CONFIRMATION_TICKS
+                    || System.nanoTime() - nanos >= CraftingSessions.CONFIRMATION_TICKS * 50_000_000L;
+        }
+    }
+
     private List<String> selectedPaths = List.of();
     private String choicePath = "";
     private final Map<ResourceLocation, CraftingResultCode> candidateStates = new java.util.HashMap<>();
@@ -372,6 +385,7 @@ public final class CraftingPlanOverlay extends Screen {
         changedAt = System.nanoTime();
         if (resetMaximum) maximum = null;
         draft = null;
+        fallbackReview = null;
         choiceReady = false;
         if (pane == Pane.CHOICES) choicePage.invalidate();
         clearDisplayedWitness();
@@ -430,6 +444,7 @@ public final class CraftingPlanOverlay extends Screen {
     private long begin(Work work) {
         pending = work;
         sentGeneration = generation;
+        sentTick = minecraft.level.getGameTime();
         sentAt = System.nanoTime();
         return inFlight = ClientRequestSequence.next();
     }
@@ -446,6 +461,12 @@ public final class CraftingPlanOverlay extends Screen {
                 pending = null; inFlight = -1;
                 change(intent.withPartial(false), true);
             }
+        }
+        // 本地恢复可能只续约而不改变资源版本。撤掉备用请求与令牌，不能让它们接管新预览。
+        // Renewal may keep the resource version. Retire both pending and displayed fallback reviews on recovery.
+        if (pending != Work.CONFIRM && (pending == Work.FALLBACK || fallbackReview != null)
+                && ClientBrowsePlanner.ready()) {
+            change(intent, true);
         }
         if (draft != null && draft.timedOrder() && !admissionReady()) {
             queuedAction = false;
@@ -476,6 +497,7 @@ public final class CraftingPlanOverlay extends Screen {
                 choicePage.report(text("waiting"));
             }
             draft = null;
+            fallbackReview = null;
             clearDisplayedWitness();
             controls();
             return;
@@ -486,7 +508,7 @@ public final class CraftingPlanOverlay extends Screen {
             // One explicit Shift+C/Refresh may use the old authoritative
             // single-target path when local knowledge is unavailable. Never
             // turn this into candidate/MAX or whole-catalog fallback polling.
-            if (dirty && !fallbackUsed && System.nanoTime() - unavailableSince >= 5_000_000_000L) {
+            if (pane != Pane.CHOICES && dirty && !fallbackUsed && System.nanoTime() - unavailableSince >= 5_000_000_000L) {
                 fallbackUsed = true; dirty = false;
                 PacketDistributor.sendToServer(new CraftingDetailPayloads.PreviewRequest(
                         minecraft.player.containerMenu.containerId, begin(Work.FALLBACK), intent, choicePath, null));
@@ -559,8 +581,15 @@ public final class CraftingPlanOverlay extends Screen {
         if (self != null) self.refreshPersonalPolicy();
         if (self == null || !self.accepts(payload.menuId(), payload.revision())) return;
         Work work = self.pending;
+        if (local ? work != Work.PREVIEW && work != Work.CANDIDATE
+                : work != Work.AUTHORIZE && work != Work.FALLBACK) return;
         self.pending = null;
         if (self.sentGeneration != self.generation) return;
+        if (work == Work.FALLBACK && (self.resourceScope != ClientBrowsePlanner.scopeVersion()
+                || ClientBrowsePlanner.ready() || System.nanoTime() - self.sentAt >= 5_000_000_000L)) {
+            self.change(self.intent, true);
+            return;
+        }
         if (local && (scope != self.resourceScope || scope != ClientBrowsePlanner.scopeVersion())) {
             self.change(self.intent, true);
             return;
@@ -601,7 +630,10 @@ public final class CraftingPlanOverlay extends Screen {
                 // The single-target fallback may need one read-only intent
                 // normalization (full -> partial or partial -> full). Keep
                 // the explicit fallback usable without catalog-wide polling.
-                if (work == Work.FALLBACK) self.fallbackUsed = false;
+                if (work == Work.FALLBACK && !self.fallbackNormalized) {
+                    self.fallbackUsed = false;
+                    self.fallbackNormalized = true;
+                }
                 self.change(self.intent.withPartial(partial), false);
                 return;
             }
@@ -614,6 +646,7 @@ public final class CraftingPlanOverlay extends Screen {
             self.displayedWitness = witness; self.displayedWitnessRequest = request; self.displayedWitnessScope = scope;
         }
         self.draft = payload.draft();
+        self.fallbackReview = work == Work.FALLBACK ? new FallbackReview(self.sentTick, self.sentAt) : null;
         if (local && self.choicePath.equals("0") && !self.outputVariants.isEmpty()) {
             // 中文：根变体仅是原版分组的显示上下文；复用授权目录和候选探测/确认链，不将递归需求扩展到无关输出。
             // Root variants are presentation context from the vanilla group.
@@ -674,7 +707,7 @@ public final class CraftingPlanOverlay extends Screen {
     public static void receiveMaximum(int menuId, long revision, CraftingService.Maximum maximum) {
         var self = current;
         if (self != null) self.refreshPersonalPolicy();
-        if (self == null || !self.accepts(menuId, revision)) return;
+        if (self == null || self.pending != Work.MAXIMUM || !self.accepts(menuId, revision)) return;
         if (!maximum.pending()) self.pending = null;
         if (self.sentGeneration != self.generation) return;
         self.maximum = maximum;
@@ -708,6 +741,17 @@ public final class CraftingPlanOverlay extends Screen {
             ClientBrowsePlanner.cancelDetails();
             return;
         }
+        if (payload.resultCode().orderLimit() && self.fallbackReview != null && self.sentGeneration == self.generation
+                && self.draft.timedOrder() && !ClientBrowsePlanner.ready()) {
+            // 确认已消费令牌，afterCreate 也已撤销旧租约。只保留这次拒绝和对应清单，刷新后才能重新审阅。
+            // Confirmation spent the token and afterCreate revoked the old lease. Keep only the denial and its bill.
+            self.resourceScope = ClientBrowsePlanner.scopeVersion();
+            self.displayedView = self.draft.view().withOrderLimit(payload.resultCode());
+            self.draft = new CraftingService.Draft(CraftingDetailPayloads.NO_TOKEN, self.displayedView, self.draft.choices(), true);
+            self.fallbackReview = new FallbackReview(self.sentTick, self.sentAt);
+            self.controls();
+            return;
+        }
         self.notice = payload.resultCode().orderLimit() ? Component.empty()
                 : payload.resultCode() == CraftingResultCode.CREATED || payload.resultCode() == CraftingResultCode.PARTIAL_CREATED
                 ? text("completed") : Component.translatable("message.craftable.create." + payload.resultCode().name().toLowerCase(java.util.Locale.ROOT));
@@ -739,19 +783,50 @@ public final class CraftingPlanOverlay extends Screen {
         return draft != null && !dirty && draft.timedOrder() && resourceScope == ClientBrowsePlanner.scopeVersion();
     }
 
+    private boolean canRetryFallback() {
+        return fallbackUsed && pending == null && !ClientBrowsePlanner.ready();
+    }
+
+    // 仅本次单目标回复能独立于浏览租约使用。切换菜单、意图、资源或恢复本地浏览均撤销它。
+    // Only this explicit single-target reply can stand alone. Menu, intent, scope or browse recovery retire it.
+    private boolean currentFallback() {
+        return fallbackReview != null && valid() && !dirty && sentGeneration == generation
+                && resourceScope == ClientBrowsePlanner.scopeVersion() && !ClientBrowsePlanner.ready()
+                && !fallbackReview.expired(minecraft.level.getGameTime());
+    }
+
     private boolean admissionReady() {
         if (draft == null) return false;
+        if (fallbackReview != null) return currentFallback() && !draft.token().equals(CraftingDetailPayloads.NO_TOKEN)
+                && !draft.view().code().orderLimit();
         return !draft.timedOrder() || currentTimedOrder() && ClientBrowsePlanner.ready() && ClientBrowsePlanner.orderLimit() == null;
     }
 
     @javax.annotation.Nullable
+    private CraftingResultCode orderLimit() {
+        if (!currentTimedOrder()) return null;
+        if (fallbackReview == null) return ClientBrowsePlanner.orderLimit();
+        var code = draft.view().code();
+        return currentFallback() && code.orderLimit() ? code : null;
+    }
+
+    @javax.annotation.Nullable
     Component orderLimitNotice() {
-        var limit = currentTimedOrder() ? ClientBrowsePlanner.orderLimit() : null;
+        var limit = orderLimit();
         return limit == null ? null : CraftableFeedback.orderLimitReason(limit);
     }
 
+    @javax.annotation.Nullable
+    private Component reviewNotice() {
+        if (canRetryFallback() && (dirty && notice.getString().isEmpty()
+                || fallbackReview != null && !currentFallback()
+                    && (draft.view().code().orderLimit() || !draft.token().equals(CraftingDetailPayloads.NO_TOKEN))))
+            return text("refresh_review");
+        return orderLimitNotice();
+    }
+
     @Override public Component getNarrationMessage() {
-        var message = orderLimitNotice();
+        var message = reviewNotice();
         return message == null ? super.getNarrationMessage() : super.getNarrationMessage().copy().append(" ").append(message);
     }
 
@@ -764,7 +839,7 @@ public final class CraftingPlanOverlay extends Screen {
         create.active = token && admissionReady() && (draft.view().code() == CraftingResultCode.CREATED
                 || intent.partial() && intent.policy() != CraftRequest.PartialPolicy.NEVER
                     && draft.view().code() == CraftingResultCode.PARTIAL_CREATED);
-        var message = orderLimitNotice();
+        var message = reviewNotice();
         if (!java.util.Objects.equals(narratedReview, message)) {
             narratedReview = message;
             triggerImmediateNarration(true);
@@ -775,7 +850,9 @@ public final class CraftingPlanOverlay extends Screen {
         // 浮窗只接管编辑操作，底层控件留在原位。候选探测也不触发刷新动画。
         // Keep the graph controls in place during edits. Candidate probes never animate the refresh button.
         refresh.visible = graph.visible = pane != Pane.COSTS;
-        refresh.busy = !choicePage.visible && (dirty || pending != null && pending != Work.MAXIMUM
+        // 用掉一次回退后只允许手动刷新，不能因租约仍不可用而把刷新也锁死。
+        // Once the single fallback is spent, allow an explicit refresh even during an ongoing outage.
+        refresh.busy = !choicePage.visible && !canRetryFallback() && (dirty || pending != null && pending != Work.MAXIMUM
                 || !ClientBrowsePlanner.ready());
         refresh.active = pane == Pane.GRAPH && !refresh.busy && pending != Work.MAXIMUM;
         slider.active = !choicePage.visible && maximum != null && maximum.lowerBound() > 1 && pending != Work.CONFIRM;
@@ -896,7 +973,7 @@ public final class CraftingPlanOverlay extends Screen {
         // 中文：正常成功/审阅说明不占画布，真实失败仍可见；没有令牌时不能表现为可操作。
         // Normal success/review instructions do not occupy the canvas. Keep
         // actual failures visible; absence of a token never looks actionable.
-        var message = orderLimitNotice();
+        var message = reviewNotice();
         if (message != null) return message;
         if (draft != null && (draft.view().code().orderLimit() || draft.timedOrder() && !admissionReady()))
             return text("waiting");
@@ -1012,7 +1089,7 @@ public final class CraftingPlanOverlay extends Screen {
         boolean busy;
         RefreshButton(int x, int y) {
             super(x, y, 20, 20, text("refresh"), b -> {
-                fallbackUsed = false;
+                fallbackUsed = fallbackNormalized = false;
                 notice = Component.empty();
                 ClientBrowsePlanner.requestRefresh();
                 change(intent.withPartial(false), true);

@@ -255,6 +255,7 @@
   "screen.craftable.plan.automatic": "Choose automatically",
   "screen.craftable.plan.selected": "Current recipe",
   "screen.craftable.plan.selection_limit": "Too many recipe choices. Set some back to automatic.",
+  "screen.craftable.plan.refresh_review": "Refresh to review this crafting plan again.",
   "screen.craftable.plan.unknown_result": "No crafting result received yet. Check your inventory and refresh.",
   "screen.craftable.plan.completed": "Crafting complete.",
   "screen.craftable.plan.inputs": "Materials used",

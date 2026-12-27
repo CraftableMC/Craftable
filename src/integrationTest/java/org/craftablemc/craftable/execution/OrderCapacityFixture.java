@@ -1,6 +1,7 @@
 package org.craftablemc.craftable.execution;
 
 import com.mojang.authlib.GameProfile;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
@@ -21,8 +22,19 @@ public final class OrderCapacityFixture {
     private static final BlockPos REMOTE = new BlockPos(24, -60, 1);
     private static final GameProfile PEER = new GameProfile(UUID.randomUUID(), "CapacityPeer");
     private CompoundTag before, seven, sixtyThree;
+    private List<CompoundTag> pending;
 
     public void prepare(ServerPlayer player) {
+        prepare(player, 1);
+    }
+
+    // 开工后圆石和煤炭各剩一个，不腾出格子。旧单应继续待领取，不能借其交付掩盖重复开工。
+    // Leave one of each input after debit. Settling an old order in a freed slot could mask duplicate admission.
+    public void prepareFallback(ServerPlayer player) {
+        prepare(player, 2);
+    }
+
+    private void prepare(ServerPlayer player, int cobblestone) {
         var level = player.serverLevel();
         var original = FurnaceJobTestSupport.serialized(player);
         if (!original.getList("Jobs", Tag.TAG_COMPOUND).isEmpty() || !level.isEmptyBlock(LOCAL) || !level.isEmptyBlock(REMOTE))
@@ -34,7 +46,7 @@ public final class OrderCapacityFixture {
         // Neither ingots nor refunded raw iron fit. Only the instant case frees a slot by using its last cobblestone.
         var inventory = player.getInventory();
         inventory.clearContent();
-        inventory.setItem(0, new ItemStack(Items.COBBLESTONE, 1));
+        inventory.setItem(0, new ItemStack(Items.COBBLESTONE, cobblestone));
         inventory.setItem(1, new ItemStack(Items.COAL, 2));
         for (int slot = 2; slot < 36; slot++) inventory.setItem(slot, new ItemStack(Items.DIRT, 64));
         player.containerMenu.broadcastChanges();
@@ -90,6 +102,40 @@ public final class OrderCapacityFixture {
             throw new AssertionError("Instant route changed an order or was not tested at the server limit");
     }
 
+    public void assertNoDebit(ServerPlayer player) {
+        var extra = checkStockAndWaitingOrders(player, 2);
+        if (!extra.isEmpty()) throw new AssertionError("Preview or rejection published an order: " + extra);
+    }
+
+    public void assertQueuedOnce(ServerPlayer player) {
+        var extra = checkStockAndWaitingOrders(player, 1);
+        if (pending.size() != 7 || extra.size() != 1)
+            throw new AssertionError("Expected seven waiting orders and one new stone order: " + extra);
+        var order = extra.getFirst();
+        var work = order.getList("Work", Tag.TAG_COMPOUND);
+        var paid = order.getList("Paid", Tag.TAG_COMPOUND);
+        var delivery = order.getList("Delivery", Tag.TAG_COMPOUND);
+        if (order.getBoolean("Refund") || work.size() != 1 || work.getCompound(0).getLong("Pos") != LOCAL.asLong()
+                || order.getInt("Elapsed") >= work.getCompound(0).getInt("Ticks")
+                || paid.size() != 2 || !paid.contains(new ItemStack(Items.COBBLESTONE).save(player.registryAccess()))
+                || !paid.contains(new ItemStack(Items.COAL).save(player.registryAccess()))
+                || delivery.size() != 1 || !delivery.getCompound(0).equals(new ItemStack(Items.STONE).save(player.registryAccess())))
+            throw new AssertionError("Expected one active stone order at the local furnace: " + order);
+    }
+
+    // 逐张比对原记录，防止用相同数量的新单顶替旧单。 / Compare records so a new order cannot replace an old one unnoticed.
+    private List<CompoundTag> checkStockAndWaitingOrders(ServerPlayer player, int remaining) {
+        var inventory = player.getInventory();
+        if (inventory.countItem(Items.COBBLESTONE) != remaining || inventory.countItem(Items.COAL) != remaining
+                || inventory.countItem(Items.STONE) != 0 || inventory.countItem(Items.IRON_INGOT) != 0
+                || inventory.countItem(Items.DIRT) != 34 * 64)
+            throw new AssertionError("Unexpected stock during fallback review: " + inventory.items);
+        var orders = new ArrayList<>(FurnaceJobTestSupport.orders(player));
+        for (var old : pending) if (!orders.remove(old))
+            throw new AssertionError("Waiting order lost or changed: " + old.getUUID("Id"));
+        return orders;
+    }
+
     private static void submit(ServerPlayer player, BlockPos pos) {
         var code = FurnaceJobs.submit(player, List.of(new FurnaceJobs.Work(pos, WorkstationCapability.FURNACE, 200)),
                 List.of(new ItemStack(Items.RAW_IRON), new ItemStack(Items.COAL)), List.of(new ItemStack(Items.IRON_INGOT)),
@@ -105,6 +151,8 @@ public final class OrderCapacityFixture {
     }
 
     private void restore(ServerPlayer player, CompoundTag image, int count) {
+        pending = image.getList("Jobs", Tag.TAG_COMPOUND).stream().map(CompoundTag.class::cast)
+                .filter(order -> player.getUUID().equals(order.getUUID("Owner"))).toList();
         FurnaceJobTestSupport.reload(player, image.copy());
         if (FurnaceJobTestSupport.serialized(player).getList("Jobs", Tag.TAG_COMPOUND).size() != count)
             throw new AssertionError("Fixture did not restore " + count + " waiting orders");
