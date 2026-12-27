@@ -59,11 +59,11 @@ Hover a recipe in the Recipe Book, then use the default controls:
 | --- | --- |
 | **C** | Craft one complete batch of the selected recipe. |
 | **When materials are insufficient, press and release C twice on the same target** | Explicitly request partial preparation; the first press attempts a full craft. |
-| **Shift+C** | Inspect the chain, choose recipes and a craft count, then confirm. |
+| **Shift+C** | Inspect the chain, choose recipes and fuel, and set the batch count. Click **Craft** to proceed. |
 
 In the recipe chain, **Maximum (MAX)** tells you how many times you can complete
-the selected recipe under current conditions. If you see “At least”, you may
-be able to craft more.
+the selected recipe under current conditions. “At least” means that many batches
+have been verified. You may be able to craft more.
 
 Left-clicking to fill the grid still uses items you're carrying. Press **C** to
 use materials from nearby containers. You can rebind the key in Minecraft's controls.
@@ -83,8 +83,8 @@ You can't use dropped items, entity inventories, or the contents of carried
 shulker boxes and bundles yet. Undo and third-party machine support are planned.
 Craftable's crafting features are disabled in Creative and Spectator modes.
 
-Materials and inventory space can change after you preview a recipe. When you
-craft, the server checks materials, space, permissions, and planning limits again.
+A preview reserves no materials, stations or order slots. On confirmation, the server checks
+materials, space, permissions, workstations and planning limits again. Timed processing also requires an available order slot.
 
 ## Guides and license
 

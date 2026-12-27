@@ -2,7 +2,7 @@
 
 [简体中文](user-guide.zh-CN.md) · [Documentation](README.md) · [Mod overview](../README.md)
 
-Craftable uses materials from your inventory and nearby containers. If you're missing an ingredient it can make along the way, it'll do that too. It works right in Minecraft's Recipe Book without adding a storage network, new blocks, or a tech tree. Look for **Recipe Book** in the game and **Craftable** in the mod list.
+Craftable uses the materials available in your current work environment to prepare intermediate items recursively and complete crafting and processing steps. It builds on the vanilla Recipe Book without adding a storage network, new blocks, or a technology tree. The in-game feature is called **Recipe Book**. The name in the mod list is **Craftable**.
 
 ## Installation and compatibility
 
@@ -21,16 +21,34 @@ Hover over the recipe you want to make:
 | --- | --- |
 | Press C | Try one complete batch. For example, if a recipe makes four planks at once, you get all four. |
 | Double-press C on the same recipe when materials are missing | Request partial preparation. The first press still tries a full craft, and you need to release the key between presses. One failed press or holding the key won't automatically use up some of the materials. |
-| Shift+C | Open the item chain. Click the target or an intermediate item to choose a recipe, or adjust the final material and quantities/MAX. Click Craft when you're ready to make it. |
+| Shift+C | Open the crafting details to inspect the item chain, choose recipes, the final material and fuel, adjust the batch count or check MAX. Click **Craft** to request crafting. |
 | Left-click | If you've learned the crafting recipe and it fits the current grid, fill it with carried materials or show a ghost pattern. Other recipes open the detail view. Press C to use materials from nearby containers. |
 
 The default crafting key is C, and you can change it in vanilla Controls. Shift follows the rebound key. The crafting key won't steal chat or search input.
 
-Craftable removes the vanilla right-click popup from the enhanced Recipe Book. Click the target or an ingredient in the chain to open a small recipe window. Pick a recipe and watch the chain update beside it. You can try a route even if you're missing materials. To change another step, click that item in the chain.
+### Item chain
 
-If the window gets in the way, drag the title bar or any of the four corners. Move your mouse outside the window to scroll or drag the canvas as usual.
+Read the chain from left to right. For iron leggings, the furnace takes iron ore and fuel, then supplies ingots to the crafting table. Icons on the lines show which station each step needs. Recipes that fit in the 2×2 inventory grid have no station icon.
 
-Click a workstation tab at the top to see just its recipes. Even grayed-out tabs still work. If the tabs don't all fit, scroll over the tab bar or click the arrows on it to see the rest.
+The top left lists available workstations. Hover over an icon to highlight all visible steps that use that type of station. Folded branches stay folded. If the row fills up, use the side arrows or scroll over the icons to move one station at a time.
+
+Item boxes show quantities. Hover over an item to see how much each branch uses, or over a station or the final product to see the inputs for that step. Hold **Alt** to show all visible amounts. If a number does not fit on a line, check the item tooltip.
+
+Hold **Ctrl** and scroll to zoom around the pointer. Press **Ctrl+0** to restore the original scale and position. Drag to pan, scroll to move vertically, or hold **Shift** and scroll to move horizontally.
+
+For example, a block of gold yields 9 ingots. The ingot box shows 9 and the line to the golden chestplate shows 8. Without a block, 9 is only the expected yield. Once the recipe can run, the extra ingot appears under **Left over**.
+
+The materials and leftovers listed at the bottom only cover what you can actually make this time. If the list gets cut short, hover over it and scroll to see the rest.
+
+Right-click an item or station to fold away the ingredients, then right-click the item to expand them again. On the keyboard, use Up and Down to move between items and stations and see the same quantities. Press Space to fold or expand, and Enter to choose a recipe.
+
+### Choosing a recipe
+
+Craftable removes the vanilla right-click recipe popup. In the item chain, left-click the final product, an intermediate item or a station on a line to choose a recipe for that step. The chain updates as you choose. You can select a recipe even if materials are missing. Steps marked “Possible recipe” do not count towards actual consumption. Click another item to edit its recipe.
+
+The chain shows quantities for the step you are editing. Hover over another item or station to see its quantities temporarily. Drag the title bar or any corner to move the window. Outside the window, you can still scroll or drag the canvas.
+
+Click a workstation tab to show its recipes. Gray tabs are still selectable. If the tabs do not fit, scroll over the tab bar or click the arrows at either end.
 
 To turn recipe pages, scroll over the recipes, click the arrows next to the page number, or press Page Up / Page Down. Each item lists up to 16 recipes, with a note if any were left out.
 
@@ -38,7 +56,7 @@ Turn on **Current environment** at the top right to hide workstations confirmed 
 
 A short line on the left marks your selection. A green output slot means you can finish the whole chain, yellow means you can prepare some ingredients, and red means you can't make it right now. The slot keeps the Recipe Book's default background if the result is still unknown or if you already have enough to skip this step. Hover over the output to see why.
 
-To let Craftable choose again, click the circular arrow next to the filter. Click an empty spot on the canvas or press Esc to close the window and keep your choices. Click **Craft** to start using materials, or press Esc again to leave the detail view.
+Click the circular arrow next to the filter to restore automatic selection. On the final product, this keeps the selected recipe and batch count and lets Craftable choose the intermediate steps again. Click an empty spot on the canvas or press Esc to close the window and keep your choices. Click **Craft** to use materials, or press Esc again to leave the detail view.
 
 Also, when the interface gets too narrow, vanilla's Recipe Book overlaps part of the inventory instead of sitting beside it. Craftable keeps that layout as it is.
 
@@ -65,9 +83,13 @@ The symbol in the top-right corner refers to the current target:
 
 You can still try crafting while a result is refreshing. The page may keep the last known color for a while; the server checks the materials, space, and rules again when you actually craft. Computing or unknown doesn't mean you're missing materials.
 
+Craftable starts sorting recipes as they arrive while you join a world. When you open your inventory, the server still needs to check nearby materials and workstations. Large recipe sets, slow syncs and reloads can take a little longer. If the details haven't listed costs or shortages yet, don't assume you have everything.
+
 When several ingredient routes make the same item, Craftable can pick a workable route. For different output materials, such as boat or fence wood types, it makes the one currently shown or the one you chose. After changing a recipe or final material, take another look at the chain and quantities.
 
-Items on your cursor and in the current 2×2/3×3 crafting grid count as materials too, so there's no need to put them back in your inventory first. Items held by the cursor or placed in the 2×2 crafting grid in the vanilla game do not count as materials you actually have; this has been fixed here, meaning it does not strictly adhere to the vanilla game's behavior.
+Items on your cursor and in the current 2×2/3×3 crafting grid count as materials too, so there's no need to put them back in your inventory first. Vanilla leaves out items on the cursor and in the 2×2 grid. I took that to be a bug and counted them here.
+
+One other small detail. The output slot in a vanilla crafting table or furnace is larger than a regular slot, but the hover highlight is still the size of a regular slot. I consider that a minor display bug, so the recipe selection window highlights the entire inside of the output slot. The vanilla workstations themselves are unchanged.
 
 Vanilla Spectator has a slightly surprising quirk: the Recipe Book may still be visible, even though you can't use it. Craftable follows vanilla here; its crafting ability isn't enabled in Creative or Spectator.
 
@@ -79,21 +101,45 @@ You can also search for “Iron Ingot” in the inventory Recipe Book. Different
 
 The time under the arrow is for one step. Smelting one raw iron takes 10 seconds in a furnace or just 5 in a blast furnace. With instant processing on, you'll see **Instant**. Hover over it to see how long you'd usually have to wait.
 
-The fuel slot cycles through examples. Hover to see how many batches one item can fuel, or how many items you need for one batch. Check the chain for the fuel and quantities you'll actually use.
+The fuels cycling through the slot are examples. Click the slot to specify a fuel, for example to burn only coal and keep your planks. Choosing fuel for another recipe also selects that recipe. Press Esc to cancel the change and return to the list.
+
+You can also click a gray flame in the chain. If you already see a fuel item, hover over it or its line and click the little flame that appears. With keyboard focus on the furnace, press F. Clicking the item itself still shows how to make it.
+
+**Show only fuels on hand** hides fuels with no stock. In the fuel list, press Tab to focus the switch and Space to toggle it. This filter and **Current environment** are independent and both are off by default.
+
+Even one piece of fuel is enough to show up, so check how much you need. **Automatic** and your pick stay on the list even if someone takes the last piece of coal. You can still see how much you're short or switch back to automatic. While stock is syncing, the list shows all options with a question mark for unknown amounts.
+
+Your choice applies to every batch of this step. If you run out of coal, Craftable won't switch to planks. Pick **Automatic** in the fuel list to clear the restriction and keep the recipe. The list estimates the cost from a cold start. Leftover heat can cover later steps that use the same type of furnace in this order, so check the summary for the actual cost.
+
+For example, if you have coal but no cobblestone, the gold frame shows the coal is available. The furnace cannot start, so the coal does not count towards consumption yet. A gray flame marks an undecided fuel. The number of flames does not measure the shortage. For a specific fuel, check the gray item and the shortage shown. Brewing stands use blaze powder. Campfires need no additional fuel.
 
 Lit, empty campfires and soul campfires can cook food using just the raw ingredients. With instant processing off, relight an extinguished campfire to resume cooking.
 
-The world's **Instant processing** setting is on by default. With it off, the server takes the ingredients and fuel when it accepts the job. Processing follows the workstation and keeps going after you close the inventory or crafting table. Hover over the crafting arrow or the progress bar to see how long is left, why it paused, or whether the items are ready.
-
-Processing pauses if the chunk stops ticking or you're using the workstation by hand. When the job finishes, the output and leftovers have to fit in your main inventory together. If they don't, the whole job stays “Ready to collect”. Craftable tries again automatically once you make room. Even if you've allowed leftovers to drop, they stay with the job.
-
-If the workstation breaks before the job finishes, you get the ingredients and fuel back in your main inventory. The whole refund waits until it fits, too. If it breaks after the job finishes, you still get the output and leftovers.
-
 Wet sponges dry normally by default. To collect water as well, select **Dry sponge and collect water** from the sponge node in details. Use an empty bucket and fuel, or let one lava bucket supply the heat and collect the water.
+
+### Timed processing and tracking your orders
+
+The world's **Instant processing** setting is on by default. With it off, the server takes the ingredients and fuel when it accepts the order. Processing keeps going after you close your inventory or crafting table.
+
+With two free furnaces nearby, two orders can run at once. Each order uses one station of each required type and runs its steps in sequence. Orders do not share leftover heat. If a furnace is already in use, Craftable looks for another free furnace regardless of who placed the order.
+
+If you travel far enough for the furnace's chunk to stop ticking, that order pauses. You can start another order at a different furnace elsewhere. When the first furnace starts ticking again, the old order picks up where it left off. Using a furnace by hand also pauses its order until it's free again.
+
+The progress bar only shows your own orders. Hover over the crafting arrow or progress bar to see what you're making, which station you're using, how long is left or why processing paused. With several orders, you'll see a running one first and a counter like **1/3**. Put down anything you're carrying on the cursor and scroll over the bar or counter to switch orders. The tooltip also tells you how many other orders are waiting for collection or a refund.
+
+When an order finishes, its output and leftovers have to fit in your main inventory together. Otherwise the whole order stays “Ready to collect”. Craftable tries again automatically once you make room. You can still receive any other orders that fit. Even if you've allowed leftovers to drop, they stay with the order.
+
+If the workstation breaks before processing finishes, you get the ingredients and fuel back in your main inventory. The whole refund waits until it fits, too. If it breaks after processing finishes, you still get the output and leftovers. If either the full delivery or the full refund would be too big even for an empty inventory, the order won't start. Try fewer batches.
+
+Each player can have **8 orders** at a time, with **64 orders** across the server. A paused order keeps its workstation. Orders waiting for collection or a refund release their stations but still count towards the limits.
+
+If you need a new order and there is no room, **Craft** turns gray. The details tell you whether your own orders are full or the server has reached its limit. Once a slot opens and the page updates, you can try again. A preview leaves the slot open for someone else to take.
+
+You can still craft or process items instantly. For example, if you are missing the iron ingots for a pickaxe, you can prepare the sticks without waiting.
 
 ## Stonecutting, smithing and brewing
 
-Place the relevant workstation nearby and search the Recipe Book for stonecutting results, netherite gear or potions. Stonecutting and vanilla netherite upgrades take no time on their own. If the chain also needs time at a furnace, you get everything together when the job finishes. Use the vanilla smithing table to apply trims or upgrade damaged, enchanted or renamed gear.
+Place the relevant workstation nearby and search the Recipe Book for stonecutting results, netherite gear or potions. Stonecutting and vanilla netherite upgrades take no time on their own. If the chain also needs time at a furnace, you get everything together when the order finishes. Use the vanilla smithing table to apply trims or upgrade damaged, enchanted or renamed gear.
 
 Brewing needs an idle stand. Craftable plans one bottle per step, with one reagent each time. One blaze powder pays for up to 20 steps in the same plan. Brewing follows the instant processing setting.
 
@@ -124,7 +170,9 @@ Simply put, the **root recipe** is the recipe for the thing you want at the end 
 
 Quantity means how many times to run that recipe, which isn't always the number of items you get.
 The default limit is 64 root executions per request, adjustable to 1–64 in world rules.
-The whole chain also counts actual root and intermediate recipe executions separately: 128 by default, adjustable to 1–256.
+The whole chain, including intermediate steps, has a separate limit of 128 executions by default, adjustable to 1–256.
+
+The **Timed processing limit** counts all furnace, campfire and brewing steps in a chain. It defaults to 64 and can be set to 1–64. Smelting 8 ingots for an iron chestplate counts as 8 processing steps. With instant processing off, the whole chain still takes just one order slot.
 
 **Maximum (MAX)** tells you how many times you can complete the selected recipe. “At least” means you can make that many and possibly more. Raising the step limit doesn't give Craftable more time, memory, or room to send data, so it may still be unable to find the exact maximum for a complicated recipe.
 
@@ -199,13 +247,16 @@ To restrict crafting of locked recipes, use the world's recipe-unlock rule, `doL
 
 | Symptom | Check first |
 | --- | --- |
-| Visible materials can't be used | Container range, loading, obstruction, and permissions; protected items; a usable workstation. |
+| Visible materials can't be used | Check that the container is in range and accessible, the items are unprotected and the right workstation is available. |
 | Still computing, or MAX only says “at least” | Try a smaller quantity first. Raising steps doesn't add calculation time. If it's simply stuck at the calculation limit, that's not your fault; I ([@lewe189](https://github.com/lewe189)) just haven't come up with a better way to calculate it yet. |
 | A listed recipe still needs confirmation | Check the exact recipe ID, every actual step in the chain, and whether your personal mode is stricter. |
 | World rules can't be edited | Check whether you've opened LAN, joined a remote server, haven't entered a world, or the configuration is still loading. |
 | Settings don't seem to have saved | Check whether you clicked Done on the parent page. Advanced saves and ordinary-page Cancel are handled separately. |
 | Something was craftable, but is now rejected or needs another look | Materials, space, rules, or permissions may have changed. Take another look at the current plan. |
+| “Refresh to review this crafting plan again.” | Click Refresh at the bottom right of the chain. If browsing stops syncing, the server can review this plan separately. Once that review expires, refresh and confirm the new plan to start. |
 | Can't join a server | Check game and loader versions, and make sure both sides have the same JAR. |
+
+If you are following the [M5 playtest checklist (in Chinese)](development/20-m5-acceptance.md#scenarios), include the case ID, such as A03.
 
 When reporting a problem, please include game and loader versions, JAR identity or hash, singleplayer/remote/LAN context, the target recipe and material, quantity, ingredient locations/counts, main-inventory space, what you did, and the relevant settings. Screenshots or timestamped logs help too. Leave out other players' private inventories and sensitive information.
 

@@ -1,6 +1,6 @@
 # 规划与执行语义
 
-本页记录规划与执行共用的语义。现有有界搜索源自 [M4](14-m4-implementation.md)，部分合成沿用 [Pre-M5 四态策略](16-pre-m5-transition.md#partial-policy)。工作站、计时订单及确定性自产的当前边界见 [M5 实施计划](19-m5-implementation-plan.md)与[验收记录](20-m5-acceptance.md)。
+本页记录规划与执行共用的语义。现有有界搜索源自 [M4](14-m4-implementation.md)，部分合成沿用 [Pre-M5 四态策略](16-pre-m5-transition.md#partial-policy)。工作站、计时订单及确定性自产的当前边界见 [M5 实施说明](19-m5-implementation-plan.md)与[验收记录](20-m5-acceptance.md)。
 
 [M6](01-roadmap.md#m6) 计划把路线、燃料、占用和概率产出纳入统一规划，[M7](01-roadmap.md#m7) 定义外部接入。下文涉及这些扩展的规则是设计目标，工程验证范围见[配方与生产规划模型](21-production-planning-model.md)。
 
@@ -147,6 +147,8 @@ M4 采用确定排序的有界需求回溯与局部资源账本，带完整状�
 
 ### 8.1 计量
 
+默认自动选燃料。手选后，在指定路径的那条做法里，每次需要添火都只能烧指定物品。先用本单同炉型余热，够用就跳过添火。不能提前多烧一份给后面的步骤绕过指定。某一支选择木板不影响别的分支，也不禁止木板当原料。选择做法、指定燃料以及真实来源是三件事，见 [ADR-0009](adr/0009-recipe-route-selection-in-plan-details.md)。
+
 M5 按炉型和配方核算燃烧 tick，在预算内比较已验证可行的组合。燃料与合成材料共用账本。余火只在同一次制作请求内共用，未使用的部分计入浪费。若要跨请求保留余火，还须明确绑定的炉子、占用和持久状态。
 
 [M6](01-roadmap.md#m6) 将按整批请求联合选择生产路线和燃料。先核对燃烧 tick 是否够用、来源是否有权访问、材料锁定和最低保留量是否满足。空桶等必要返还物也要计入容量检查。只有满足这些硬约束的路线才能参与比较。
@@ -183,7 +185,11 @@ M4 的同步事务在本次请求内托管中间物，按最终净交付核验�
 
 ## 10. 失败诊断
 
-服务端返回结构化代码和参数，客户端本地化。建议代码：
+服务端返回结构化代码和参数，客户端本地化。现有结果见 [CraftingResultCode](../../src/main/java/org/craftablemc/craftable/api/CraftingResultCode.java)。缺燃料用 `MISSING_FUEL`，搜索超限用 `SEARCH_BUDGET_EXCEEDED`，两者不能互相替代。
+
+计时加工另分工位暂不可用（`FURNACE_BUSY`）、个人满额（`FURNACE_ORDER_LIMIT`）、全服满额（`FURNACE_SERVER_LIMIT`）和建单失败（`FURNACE_START_FAILED`）。判断名额要看本次实际要做的步骤。例如最终成品需要铁锭，眼下只准备木棍，就不需要为熔炉开单。
+
+以下按要说明的问题列举，具体名称以实现为准。
 
 - `MISSING_RESOURCE(item/tag, count)`；
 - `MISSING_WORKSTATION(capability)`；

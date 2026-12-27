@@ -4,6 +4,7 @@
 - 状态：已实施。M4 于 2026-10-06 完成验收，预算校准与回归结果见 [M4 验收](../15-m4-acceptance.md)。
 - 依据：沿用 M1 资源端点、M2 补偿事务和 M3 状态与菜单边界。整链规划、执行及交互见 [M4 实施说明](../14-m4-implementation.md)。
 - 后续决策：[ADR-0007](0007-shared-recipe-knowledge.md) 扩充原配方索引的共享关系与静态磁盘缓存。[ADR-0008](0008-snapshot-scoped-client-planning.md) 允许向授权玩家同步最小资源值，并允许验证完整固定量见证来代替确认时的重新搜索。这些调整保留服务端对实际产量、来源、权限和容量的复验，搜索未知仍不能作为部分合成依据。
+- M5 计时加工见 [ADR-0012](0012-timed-processing-and-station-reservations.md)。下文第 3、5、8 项描述同步事务。含计时步骤且关闭时间压缩时，服务端开工收料，保存订单，完工后整批交付。
 
 M4 当时的部分合成策略见下文。现行设置与免确认规则见 [Pre-M5 部分合成与白名单](../16-pre-m5-transition.md#partial-policy)。
 

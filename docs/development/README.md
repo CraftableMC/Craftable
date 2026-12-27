@@ -36,15 +36,15 @@
 
 ## 当前计划与阶段收尾
 
-Pre-M5 于 2026-10-28 结束。M5 已有原版工作站、静态目录预热、有界确定性自产和多步回补的自动验证记录。`Shift+C` 节点选择页已支持按工作站对比配方。物品链画布、提示和人工复测仍待完成。
+Pre-M5 于 2026-10-28 结束。M5 正在收尾。原版工作站已接入物品链，可以逐步换做法、指定燃料，也可以在不同工位同时加工。首轮发现的问题、复测结果及待测项见 [M5 验收记录](20-m5-acceptance.md#manual)。
 
 第一阶段覆盖 M0–M8。[M6 统一生产模型与智能规划](01-roadmap.md#m6)和 [M7 统一接入规范与原版扩展](01-roadmap.md#m7) 可并行推进。M7 负责公开存储、工作站与世界交互、配方三套 API。[M8](01-roadmap.md#m8) 统一配方书体验，完成第一阶段验收后进入首次 Beta 发布准备。第二阶段从 [M9 安全撤销与历史](01-roadmap.md#m9) 开始，[M10](01-roadmap.md#m10) 面向具体第三方模组做兼容与体验扩展。
 
 | 资料 | 当前用途 |
 | --- | --- |
 | [01 实施路线图](01-roadmap.md) | 当前实施顺序、已完成阶段和后续范围。 |
-| [19 M5 实施计划](19-m5-implementation-plan.md) | 客户端静态目录预热、原版工作站、计时订单及配方范围。 |
-| [20 M5 验收与测试记录](20-m5-acceptance.md) | 验收条目、已执行的验证、当前阻塞和取舍。 |
+| [19 M5 实施说明](19-m5-implementation-plan.md) | 静态配方预热、原版工作站、燃料、计时订单、确定性自产和物品链。 |
+| [20 M5 验收与测试记录](20-m5-acceptance.md) | [实际游玩](20-m5-acceptance.md#manual)、[各版自动回归](20-m5-acceptance.md#automated)、问题与修正、[游玩清单](20-m5-acceptance.md#scenarios)。 |
 | [21 配方与生产规划模型](21-production-planning-model.md) | M6 与 M7 共用的模型草案、三套 API 的职责、反例与验证方法。模型能表达的情况仍需逐项验证游戏行为。 |
 | [17 代码质量审计](17-production-behavior-audit.md) | Pre-M5 收尾时的行为链审计、等价清理、独立缺陷和针对性验证。 |
 
@@ -75,7 +75,10 @@ ADR 解释决策背景、备选方案与安全边界。是否被替代，应看�
 | [ADR-0006](adr/0006-m4-bounded-planning-and-chain-transaction.md) | 有界规划和整链守恒事务。 |
 | [ADR-0007](adr/0007-shared-recipe-knowledge.md) | 共享静态配方知识与有界持久化。 |
 | [ADR-0008](adr/0008-snapshot-scoped-client-planning.md) | 授权快照作用域与同核客户端规划。 |
-| [ADR-0009](adr/0009-recipe-route-selection-in-plan-details.md) | 在配方链详情中选择路线并按工作站预览配方。 |
+| [ADR-0009](adr/0009-recipe-route-selection-in-plan-details.md) | 在配方链详情中选择做法。 |
+| [ADR-0010](adr/0010-static-recipe-warmup-lifecycle.md) | 静态配方知识的构建时机与失效。 |
+| [ADR-0011](adr/0011-plan-graph-presentation-and-interaction.md) | 配方链的展示模型与分层布局。 |
+| [ADR-0012](adr/0012-timed-processing-and-station-reservations.md) | 计时加工的整单托管与工作站占用。 |
 
 ## 测试与维护入口
 

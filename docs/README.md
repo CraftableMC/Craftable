@@ -1,12 +1,11 @@
 # Craftable documentation / 文档导航
 
-With Craftable, you can open Minecraft's Recipe Book, see what you can make
-with the materials nearby, and check each step before you craft. The server
-checks access and carries out the plan. Craftable adds no storage network or
-new progression system.
+Craftable enhances Minecraft's Recipe Book. It uses available materials in your inventory
+and nearby containers to prepare intermediate items and complete crafting and processing steps.
+The server checks access and carries out the plan.
 
-打开原版配方书，就能看到身边的材料可以做些什么，动手前还可以看看每一步怎么做。
-服务端负责检查权限和执行合成。Craftable 不增加存储网络或新的成长体系。
+Craftable 增强原版配方书，使用背包和附近可访问容器里的材料，递归准备中间物品并完成合成及加工。
+服务端负责检查权限和执行制作。
 
 ## Choose a guide / 选择指南
 
