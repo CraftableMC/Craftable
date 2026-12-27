@@ -19,7 +19,7 @@ class EnvironmentSnapshotCacheKeyTest {
     @Test
     void reusesOnlyTheSameContextWithinItsAgeBudget() {
         EnvironmentSnapshot snapshot = new EnvironmentSnapshot(
-                Level.OVERWORLD, BlockPos.ZERO, SETTINGS, 100, 7, List.of(), List.of());
+                Level.OVERWORLD, BlockPos.ZERO, SETTINGS, 100, 7, List.of(), List.of(), 0);
         EnvironmentSnapshotCacheKey same = new EnvironmentSnapshotCacheKey(
                 Level.OVERWORLD.location(), BlockPos.ZERO, SETTINGS);
         EnvironmentSnapshotCacheKey moved = new EnvironmentSnapshotCacheKey(
@@ -33,7 +33,7 @@ class EnvironmentSnapshotCacheKeyTest {
 
     @Test void zeroDisablesDiagnosticReuseEvenWithinTheCaptureTick() {
         var disabled = new EnvironmentScanSettings(8, 4, 0, true);
-        var snapshot = new EnvironmentSnapshot(Level.OVERWORLD, BlockPos.ZERO, disabled, 100, 7, List.of(), List.of());
+        var snapshot = new EnvironmentSnapshot(Level.OVERWORLD, BlockPos.ZERO, disabled, 100, 7, List.of(), List.of(), 0);
         assertFalse(new EnvironmentSnapshotCacheKey(Level.OVERWORLD.location(), BlockPos.ZERO, disabled).canReuse(snapshot, 100));
         assertFalse(new EnvironmentSnapshotCacheKey(Level.OVERWORLD.location(), BlockPos.ZERO, disabled).canReuse(snapshot, 101));
     }

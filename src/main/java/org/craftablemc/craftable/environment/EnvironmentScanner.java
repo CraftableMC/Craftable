@@ -6,26 +6,24 @@ import java.util.List;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
-import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Container;
-import net.minecraft.world.LockCode;
 import net.minecraft.world.entity.monster.Shulker;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.EnderChestBlock;
 import net.minecraft.world.level.block.ShulkerBoxBlock;
-import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.RandomizableContainerBlockEntity;
 import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import org.craftablemc.craftable.config.EnvironmentScanSettings;
+import org.craftablemc.craftable.workstation.FurnaceWorkstation;
 import org.craftablemc.craftable.workstation.WorkstationCapability;
 import org.craftablemc.craftable.workstation.WorkstationEndpoint;
 
@@ -46,6 +44,7 @@ final class EnvironmentScanner {
         BlockPos origin = player.blockPosition();
         List<ContainerEndpoint> endpoints = new ArrayList<>();
         List<WorkstationEndpoint> workstations = new ArrayList<>();
+        int inactiveStations = 0;
         endpoints.add(new ContainerEndpoint(
                 "player:" + player.getUUID() + ":inventory",
                 EndpointKind.PLAYER,
@@ -79,14 +78,20 @@ final class EnvironmentScanner {
                 continue;
             }
 
-            BlockPos pos = mutablePos.immutable();
-            BlockState state = level.getBlockState(pos);
+            BlockState state = level.getBlockState(mutablePos);
             Block block = state.getBlock();
+            // 先排除普通地形。只有这三种无方块实体的工位需要保留，候选仍逐一检查权限和实际状态。
+            // Skip ordinary terrain before copying positions and looking up block entities. Keep the three stateless
+            // stations and perform the same live access and state checks on every candidate.
+            if (!state.hasBlockEntity() && block != Blocks.CRAFTING_TABLE
+                    && block != Blocks.STONECUTTER && block != Blocks.SMITHING_TABLE) continue;
+            BlockPos pos = mutablePos.immutable();
             if (block == Blocks.CRAFTING_TABLE) {
                 workstations.add(new WorkstationEndpoint(
                         workstationEndpointId(level, pos, WorkstationCapability.CRAFTING_3X3),
                         WorkstationCapability.CRAFTING_3X3,
                         pos));
+                continue;
             }
 
             if (settings.includeEnderChest() && block instanceof EnderChestBlock) {
@@ -113,14 +118,31 @@ final class EnvironmentScanner {
                 continue;
             }
 
+            // 篝火和酿造台的槽位由原版独占。仅把已授权但暂不可用的类型标给选择页。
+            // Native processing owns the slots. Only accessible but inactive types are flagged for the chooser.
+            WorkstationCapability station = null;
+            if (block == Blocks.STONECUTTER) station = WorkstationCapability.STONECUTTER;
+            else if (block == Blocks.SMITHING_TABLE) station = WorkstationCapability.SMITHING_TABLE;
+            else if (block == Blocks.BREWING_STAND) station = WorkstationCapability.BREWING_STAND;
+            else if (block == Blocks.CAMPFIRE || block == Blocks.SOUL_CAMPFIRE) station = WorkstationCapability.CAMPFIRE;
+            if (station != null) {
+                inactiveStations |= collectStation(player, level, pos, station, workstations);
+                continue;
+            }
+
             BlockEntity blockEntity = level.getBlockEntity(pos);
             if (!(blockEntity instanceof Container container)
                     || hasUnresolvedLoot(blockEntity)
-                    || !canOpenWithoutSideEffects(player, blockEntity)
+                    || !ContainerEndpoint.canOpenWithoutSideEffects(player, blockEntity)
                     || !hasPhysicalAccess(level, pos, state, blockEntity)
                     || !container.stillValid(player)) {
                 continue;
             }
+
+            // 与容器共用锁和实际可用性检查，但只有空闲且真正 ticking 的原版炉提供处理能力。
+            // Reuse lock/usability checks; only idle, actually ticking vanilla furnaces provide processing capability.
+            var cooking = FurnaceWorkstation.capability(level, pos);
+            if (cooking != null) inactiveStations |= collectStation(player, level, pos, cooking, workstations);
 
             endpoints.add(new ContainerEndpoint(
                     blockEndpointId(level, pos),
@@ -149,7 +171,16 @@ final class EnvironmentScanner {
                 level.getGameTime(),
                 generation,
                 endpoints,
-                workstations);
+                workstations,
+                inactiveStations);
+    }
+
+    private static int collectStation(ServerPlayer player, ServerLevel level, BlockPos pos,
+            WorkstationCapability station, List<WorkstationEndpoint> stations) {
+        var endpoint = WorkstationEndpoint.observe(workstationEndpointId(level, pos, station), station, pos, level);
+        var availability = endpoint.availability(player);
+        if (availability == WorkstationEndpoint.Availability.AVAILABLE) stations.add(endpoint);
+        return availability == WorkstationEndpoint.Availability.INACTIVE ? station.bit() : 0;
     }
 
     private static void addChest(
@@ -173,7 +204,7 @@ final class EnvironmentScanner {
         }
 
         BlockEntity first = level.getBlockEntity(pos);
-        if (hasUnresolvedLoot(first) || !canOpenWithoutSideEffects(player, first)) {
+        if (hasUnresolvedLoot(first) || !ContainerEndpoint.canOpenWithoutSideEffects(player, first)) {
             return;
         }
 
@@ -185,7 +216,7 @@ final class EnvironmentScanner {
                 return;
             }
             BlockEntity partner = level.getBlockEntity(partnerPos);
-            if (hasUnresolvedLoot(partner) || !canOpenWithoutSideEffects(player, partner)) {
+            if (hasUnresolvedLoot(partner) || !ContainerEndpoint.canOpenWithoutSideEffects(player, partner)) {
                 return;
             }
         }
@@ -207,17 +238,6 @@ final class EnvironmentScanner {
     private static boolean hasUnresolvedLoot(BlockEntity blockEntity) {
         return blockEntity instanceof RandomizableContainerBlockEntity randomizable
                 && randomizable.getLootTable() != null;
-    }
-
-    private static boolean canOpenWithoutSideEffects(ServerPlayer player, BlockEntity blockEntity) {
-        if (!(blockEntity instanceof BaseContainerBlockEntity baseContainer)) {
-            return true;
-        }
-
-        // canOpen 在锁定时发送消息/声音；后台扫描只以公共组件做同样钥匙比较，不触发这些副作用。
-        // canOpen emits lock messages/sounds; an observational scan uses public components for the same key check without those effects.
-        LockCode lock = baseContainer.collectComponents().getOrDefault(DataComponents.LOCK, LockCode.NO_LOCK);
-        return player.isSpectator() || lock.unlocksWith(player.getMainHandItem());
     }
 
     private static boolean hasPhysicalAccess(

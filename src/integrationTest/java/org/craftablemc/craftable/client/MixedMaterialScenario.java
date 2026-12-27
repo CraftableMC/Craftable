@@ -64,10 +64,10 @@ final class MixedMaterialScenario {
         require(view.reviewIdentity().equals(reviewed) && amount(view.consumed(), logA) == logsA
                 && amount(view.consumed(), logB) == logsB, "Display changed material accounting/review: " + target);
         GraphPresentationScenario.capture(graph, target + "-mixed-materials");
-        int pan = (int) field(PlanGraphWidget.class, graph, "panY");
+        double pan = graph.worldY(0);
         @SuppressWarnings("unchecked") var collapsed = (Set<String>) field(PlanGraphWidget.class, graph, "collapsed");
         collapsed.add((String) value(a, "id")); graph.show(view);
-        require((int) field(PlanGraphWidget.class, graph, "panY") == pan && view.reviewIdentity().equals(reviewed),
+        require(graph.worldY(0) == pan && view.reviewIdentity().equals(reviewed),
                 "Mixed collapse reset position or modified the reviewed plan");
         collapsed.clear(); graph.show(view);
         verifyInputs(graph, one(graph, boardsA), logA, logsA);
@@ -151,16 +151,18 @@ final class MixedMaterialScenario {
             branches++; demand += amount(cell, "needs", BIRCH_PLANKS); produced += amount(cell, "made", BIRCH_PLANKS);
             verifyInputs(graph, cell, BIRCH_LOG, 5);
         }
-        require(branches == 2 && demand == 17 && produced == 20 && amount(view.consumed(), BIRCH_LOG) == 5
+        require(branches == 1 && graph.items().stream().anyMatch(c -> amount(c.needs, BIRCH_PLANKS) == 17
+                        && c.parents.size() == 2 && c.operations.size() == 5)
+                && demand == 17 && produced == 20 && amount(view.consumed(), BIRCH_LOG) == 5
                 && amount(view.surplus(), BIRCH_PLANKS) == 3 && view.reviewIdentity().equals(reviewed),
                 "Pooling inventory changed distinct chest/hook demands, production, leftovers or reviewed costs");
-        verifyGeometry(graph, "trapped-chest-shared-inventory");
+        GraphRoutingScenario.verifyGeometry(graph, "trapped-chest-shared-inventory");
         GraphPresentationScenario.capture(graph, "trapped-chest-shared-inventory");
-        int pan = (int) field(PlanGraphWidget.class, graph, "panY");
+        double pan = graph.worldY(0);
         @SuppressWarnings("unchecked") var collapsed = (Set<String>) field(PlanGraphWidget.class, graph, "collapsed");
         collapsed.add(chest); graph.show(view); collapsed.clear(); graph.show(view);
         require(amount(one(graph, BIRCH_LOG), "needs", BIRCH_LOG) == 5
-                && (int) field(PlanGraphWidget.class, graph, "panY") == pan && view.reviewIdentity().equals(reviewed),
+                && graph.worldY(0) == pan && view.reviewIdentity().equals(reviewed),
                 "Shared inventory collapse/refresh duplicated material or reset position");
         // 中文：相同资源名不证明库存来源；保留真实跨批木板引用，在只读视图中用不同显式生成批次替代原木提取以构造反例。
         // The same resource name is not proof of an inventory origin. Reuse
@@ -237,7 +239,7 @@ final class MixedMaterialScenario {
         require(sources == 2, "Unrelated production routes were pooled merely because their inventory icons match");
         for (var cell : cells(graph)) if (amount(cell, "needs", BIRCH_PLANKS) > 0)
             verifyInputs(graph, cell, BIRCH_LOG, amount(cell, "needs", BIRCH_PLANKS) == 16 ? 4 : 1);
-        verifyGeometry(graph, "trapped-chest-independent-inventory");
+        GraphRoutingScenario.verifyGeometry(graph, "trapped-chest-independent-inventory");
         GraphPresentationScenario.capture(graph, "trapped-chest-independent-inventory");
         require(view.reviewIdentity().equals(identity), "Independent routing changed reviewed material costs");
     }
@@ -246,32 +248,22 @@ final class MixedMaterialScenario {
         return parent + "." + input.find(id(recipe)).requirements().stream()
                 .filter(r -> r.ingredient().test(stack(item, 1))).findFirst().orElseThrow().slot();
     }
-    private static void verifyGeometry(PlanGraphWidget graph, String name) throws Exception {
-        var method = GraphRoutingScenario.class.getDeclaredMethod("verifyGeometry", PlanGraphWidget.class, String.class);
-        method.setAccessible(true); method.invoke(null, graph, name);
-    }
     private static void verifyConservativeShapesAndMixedRecipeBadge() throws Exception {
         // 中文：说明节点不能仅凭相同图标/配方名套用可选重复形状归一化。
         // The optional duplicate-shape normalization is not used for an
         // explanation merely because equal icons/recipe names are present.
         var root = node("0", List.of(stack(STICK, 4)), List.of(stack(STICK, 4)), List.of(id("stick")));
         var explanation = List.of(root,
-                new PlanView.Node("0.0", List.of(stack(OAK_PLANKS, 1)), List.of(), List.of(id("oak_planks")), true, false, ""),
-                new PlanView.Node("0.1", List.of(stack(OAK_PLANKS, 1)), List.of(), List.of(id("oak_planks")), true, false, ""),
+                new PlanView.Node("0.0", List.of(stack(OAK_PLANKS, 1)), List.of(), List.of(id("oak_planks")), true, false, "", ItemStack.EMPTY, 0),
+                new PlanView.Node("0.1", List.of(stack(OAK_PLANKS, 1)), List.of(), List.of(id("oak_planks")), true, false, "", ItemStack.EMPTY, 0),
                 node("0.0.0", List.of(stack(OAK_LOG, 1)), List.of(), List.of()),
                 node("0.1.0", List.of(stack(OAK_LOG, 1)), List.of(), List.of()),
                 node("0.1.1", List.of(stack(OAK_LOG, 1)), List.of(), List.of()));
         var view = new PlanView(CraftingResultCode.MISSING_INGREDIENTS, true, true, 0, explanation, List.of(),
                 List.of(), List.of(), List.of(), List.of(), List.of());
         var graph = new PlanGraphWidget(0, 0, 480, 320, ignored -> {}); graph.show(view);
-        var project = PlanGraphWidget.class.getDeclaredMethod("projectMaterials", Map.class); project.setAccessible(true);
-        var raw = new java.util.LinkedHashMap<String, PlanView.Node>(); explanation.forEach(n -> raw.put(n.path(), n));
-        @SuppressWarnings("unchecked") var projected = (Map<String, ?>) project.invoke(graph, raw);
-        var shape = PlanGraphWidget.class.getDeclaredMethod("demandShape", String.class, Map.class, Map.class, Set.class);
-        shape.setAccessible(true);
-        var one = shape.invoke(null, "0.0", projected, new java.util.HashMap<>(), new java.util.HashSet<>());
-        var two = shape.invoke(null, "0.1", projected, new java.util.HashMap<>(), new java.util.HashSet<>());
-        require(!one.equals(two), "Unproved explanation discarded different repeated-input structure");
+        require(graph.items().stream().filter(c -> amount(c.needs, OAK_PLANKS) > 0).count() == 2,
+                "Unproved explanation discarded different repeated-input structure");
         var nodes = List.of(root,
                 node("0.0", List.of(stack(OAK_PLANKS, 1)), List.of(stack(OAK_PLANKS, 8)),
                         List.of(id("oak_planks"), id("alternate_oak_planks"))),
@@ -286,11 +278,13 @@ final class MixedMaterialScenario {
         view = new PlanView(CraftingResultCode.CREATED, true, true, 1, nodes, operations, List.of(),
                 List.of(stack(STICK, 4)), List.of(stack(OAK_PLANKS, 6)), List.of(), List.of());
         graph.show(view);
-        var boards = one(graph, OAK_PLANKS);
-        var badge = PlanGraphWidget.class.getDeclaredMethod("additionalMaterial", boards.getClass()); badge.setAccessible(true);
-        require((boolean) badge.invoke(null, boards) && ((List<?>) value(boards, "recipes")).size() == 2,
-                "Same-output mixed producer recipes lost their additional-route warning");
-        require(!(boolean) badge.invoke(null, one(graph, STICK)), "Root result received a mixed-route warning");
+        var boards = graph.items().stream().filter(c -> amount(c.needs, OAK_PLANKS) > 0).toList();
+        require(boards.size() == 2 && boards.stream().filter(PlanGraphWidget::additionalMaterial).count() == 1
+                        && boards.stream().allMatch(c -> c.operations.size() == 1 && amount(c.made, OAK_PLANKS) == 4
+                                && c.inputs.getFirst().is(c.recipes.contains(id("oak_planks")) ? OAK_LOG : BIRCH_LOG)),
+                "Same-output recipes merged or lost their distinct route, quantity or warning");
+        require(graph.items().stream().noneMatch(c -> c.root() && PlanGraphWidget.additionalMaterial(c)),
+                "Root result received a mixed-route warning");
     }
     private static void verifyPaths(PlanGraphWidget graph, Object cell, PlanView view, Item item, List<String> selected) throws Exception {
         var expected = view.nodes().stream().filter(n -> n.needs().stream().anyMatch(s -> s.is(item)))
@@ -298,21 +292,23 @@ final class MixedMaterialScenario {
         @SuppressWarnings("unchecked") var paths = (List<String>) value(cell, "paths");
         require(Set.copyOf(paths).equals(expected), "Mixed display lost original demand selection paths");
         selected.clear();
-        graph.onClick((int) value(cell, "x") + (int) field(PlanGraphWidget.class, graph, "panX") + 8,
-                (int) value(cell, "y") + (int) field(PlanGraphWidget.class, graph, "panY") + 8, 0);
+        var supply = (PlanGraphProjection.Cell) cell;
+        graph.onClick(graph.x(supply) + 8, graph.y(supply) + 8, 0);
         require(Set.copyOf(selected).equals(expected), "Mixed display click did not preserve independent path choices");
     }
     private static void verifyTooltip(PlanGraphWidget graph, Object cell, Item boards, int boardCount, Item log, int logCount,
             Item otherBoards, Item otherLog) throws Exception {
-        var method = PlanGraphWidget.class.getDeclaredMethod("tooltip", cell.getClass()); method.setAccessible(true);
-        @SuppressWarnings("unchecked") var lines = ((List<Component>) method.invoke(graph, cell)).stream().map(Component::getString).toList();
-        require(lines.contains(amount(boardCount, boards)) && lines.contains(amount(logCount, log))
+        var product = (PlanGraphProjection.Cell) cell;
+        var lines = java.util.stream.Stream.concat(graph.tooltip(product).stream(), graph.stepTooltip(product).stream())
+                .map(Component::getString).toList();
+        require(lines.contains(CraftingPlanOverlay.text("made", boardCount, stack(boards, 1).getHoverName()).getString())
+                && lines.contains(amount(logCount, log))
                 && lines.stream().noneMatch(s -> s.contains(stack(otherBoards, 1).getHoverName().getString())
                         || s.contains(stack(otherLog, 1).getHoverName().getString())),
                 "Variant tooltip summed operations solely by shared path: " + lines);
     }
     private static PlanView.Node node(String path, List<ItemStack> needs, List<ItemStack> made, List<ResourceLocation> recipes) {
-        return new PlanView.Node(path, needs, made, recipes, false, false, "");
+        return new PlanView.Node(path, needs, made, recipes, false, false, "", ItemStack.EMPTY, 0);
     }
     private static Object one(PlanGraphWidget graph, Item item) throws Exception {
         var found = new ArrayList<Object>();

@@ -56,6 +56,7 @@ public final class PlanningClientSmoke {
         GUI_SCALE_ONE,
         GUI_SCALE_THREE,
         ENGLISH_PRESENTATION,
+        ENGLISH_PLANK_CHOICES,
         DETAIL_REFRESH_LATENCY,
         MENU_MODE_CHANGE,
         CREATIVE_RETURN,
@@ -152,7 +153,7 @@ public final class PlanningClientSmoke {
                         QUANTITY_ACCOUNTING, QUEUED_ACTION_FIXTURE, QUEUED_ACTION_CANCELLATION -> {
                     if (quantity.tick(stage, age, mc)) next();
                 }
-                case GUI_SCALE_ONE, GUI_SCALE_THREE, ENGLISH_PRESENTATION, DETAIL_REFRESH_LATENCY,
+                case GUI_SCALE_ONE, GUI_SCALE_THREE, ENGLISH_PRESENTATION, ENGLISH_PLANK_CHOICES, DETAIL_REFRESH_LATENCY,
                         MENU_MODE_CHANGE, CREATIVE_RETURN, PROFESSIONAL_SETTINGS_INDEX, PROFESSIONAL_SETTINGS_CLIENT -> {
                     if (presentation.tick(stage, age, mc)) next();
                 }

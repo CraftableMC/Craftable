@@ -2,6 +2,7 @@ package org.craftablemc.craftable.client;
 
 import java.lang.reflect.Field;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
@@ -10,6 +11,7 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.gui.screens.recipebook.RecipeButton;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.inventory.RecipeBookType;
 import net.minecraft.world.item.ItemStack;
@@ -28,6 +30,7 @@ import org.craftablemc.craftable.client.mixin.RecipeBookComponentAccessor;
 import org.craftablemc.craftable.client.mixin.RecipeBookPageAccessor;
 import org.craftablemc.craftable.client.recipebook.*;
 import org.craftablemc.craftable.execution.CraftingService;
+import org.craftablemc.craftable.network.CraftingDetailPayloads;
 import org.craftablemc.craftable.planner.CraftRequest;
 
 /** 中文：规划入口中的输出变体反例；仅控制动画时钟，真实 C/Shift+C、根命中、选卡与确认仍走 UI/网络。
@@ -47,14 +50,20 @@ final class OutputVariantScenario {
         VERIFY_BIRCH_AND_OPEN_DETAILS,
         OPEN_MATERIAL_CHOICES,
         APPLY_MATERIAL_CHOICE,
+        CHECK_MATERIAL_PIN,
+        CONFIRM_AUTO,
         OPEN_ROOT_CHOICES,
+        CAPTURE_ROOT_CHOICES,
         APPLY_OAK_ROOT_VARIANT,
+        PREVIEW_OAK,
+        RAPID_SWITCH,
         REVIEW_AND_CONFIRM_OAK_VARIANT,
         VERIFY_OAK_COMMIT
     }
     private Phase phase = Phase.CONFIGURE_VARIANT_RESOURCES;
     private int age;
     private long detailsBefore;
+    private CraftingService.Draft birchDraft;
     private volatile boolean configured;
     private Consumer<ScreenEvent.Render.Post> captureListener;
     private boolean captured;
@@ -185,31 +194,98 @@ final class OutputVariantScenario {
             require(intent().recipe().equals(BIRCH), "Detail opened wrong material"); next(Phase.OPEN_MATERIAL_CHOICES); return false;
         }
         if (phase == Phase.OPEN_MATERIAL_CHOICES && ready()) {
+            birchDraft = draft();
             // 中文：先经真实 UI 给旧根设置依赖固定项，才能验证确实清除，而非检查原本空表。
             // Give the old root real UI-selected dependency pins, so clearing
             // them is verified rather than asserting an already empty map.
-            clickMaterial(); next(Phase.APPLY_MATERIAL_CHOICE); return false;
+            PlanningClientFixture.clickNode(Items.BIRCH_PLANKS);
+            next(Phase.APPLY_MATERIAL_CHOICE); return false;
         }
-        if (phase == Phase.APPLY_MATERIAL_CHOICE && draft() != null && !(boolean) read(overlay(), "dirty")
-                && read(overlay(), "pending") == null) {
-            require(draft().choices().candidates().getFirst().recipe().equals(id("birch_planks")), "Wrong material card");
-            clickButton("applyChoice"); next(Phase.OPEN_ROOT_CHOICES); return false;
+        if (phase == Phase.APPLY_MATERIAL_CHOICE && popupReady()) {
+            var page = overlay().choicePage();
+            require(RecipeChoiceChecks.ids(page).equals(List.of(id("birch_planks"))), "Wrong material card");
+            if (!stockProbeReady(page)) return false;
+            RecipeChoiceChecks.layout(overlay());
+            if (!captureChoicePage("choices-single")) return false;
+            RecipeChoiceChecks.choose(page, id("birch_planks"));
+            next(Phase.CHECK_MATERIAL_PIN); return false;
         }
-        if (phase == Phase.OPEN_ROOT_CHOICES && ready()) {
+        if (phase == Phase.CHECK_MATERIAL_PIN && popupReady()) {
+            require(intent().selections().containsValue(id("birch_planks")), "Intermediate selection was not pinned");
+            if (!stockProbeReady(overlay().choicePage())) return false;
+            RecipeChoiceChecks.press(overlay().choicePage().automaticBounds());
+            require(intent().recipe().equals(BIRCH) && intent().selections().isEmpty(),
+                    "Restoring a material changed the root or retained dependent pins");
+            next(Phase.CONFIRM_AUTO); return false;
+        }
+        if (phase == Phase.CONFIRM_AUTO && popupReady()) {
+            require(intent().selections().isEmpty(), "An old probe restored the cleared material pin");
+            RecipeChoiceChecks.choose(overlay().choicePage(), id("birch_planks"));
+            next(Phase.OPEN_ROOT_CHOICES); return false;
+        }
+        if (phase == Phase.OPEN_ROOT_CHOICES && popupReady()) {
             require(!intent().selections().isEmpty(), "Material UI failed to pin old dependencies");
-            clickRoot(); next(Phase.APPLY_OAK_ROOT_VARIANT); return false;
+            PlanningClientFixture.clickNode(Items.BIRCH_BOAT);
+            next(Phase.CAPTURE_ROOT_CHOICES); return false;
         }
-        if (phase == Phase.APPLY_OAK_ROOT_VARIANT && draft() != null && !(boolean) read(overlay(), "dirty")
-                && read(overlay(), "pending") == null) {
+        if (phase == Phase.CAPTURE_ROOT_CHOICES && popupReady()) {
             var choices = draft().choices().candidates();
             require(choices.stream().anyMatch(c -> c.recipe().equals(BIRCH))
                     && choices.stream().anyMatch(c -> c.recipe().equals(OAK))
                     && choices.stream().anyMatch(c -> c.recipe().equals(SPRUCE)), "Root chooser lost output variants");
-            int wanted = java.util.stream.IntStream.range(0, choices.size()).filter(i -> choices.get(i).recipe().equals(OAK)).findFirst().orElseThrow();
-            while ((int) read(overlay(), "choicePage") != wanted) clickButton("nextChoice");
-            clickButton("applyChoice");
+            var page = overlay().choicePage();
+            require(RecipeChoiceChecks.ids(page).containsAll(List.of(BIRCH, OAK, SPRUCE)), "Variant cards collapsed different outputs");
+            RecipeChoiceChecks.layout(overlay());
+            if (!captureChoicePage("choices-variants")) return false;
+            // 只替换一帧的标题输入，长译名不改变服务端配方或候选集合。
+            // Stress the visible title with a long translation, leaving the real recipes and candidates intact.
+            page.target(Component.literal("Birch Boat with an exceptionally long translated name ".repeat(3)), Set.of(BIRCH));
+            next(Phase.APPLY_OAK_ROOT_VARIANT);
+            return false;
+        }
+        if (phase == Phase.APPLY_OAK_ROOT_VARIANT && popupReady()) {
+            var page = overlay().choicePage();
+            if (!captureChoicePage("choices-long-name")) return false;
+            require(!page.title().isBlank() && mc.font.width(page.title()) <= page.titleBounds().width(), "Long title overflowed");
+            page.target(Items.BIRCH_BOAT.getDescription(), Set.of(BIRCH));
+            RecipeChoiceChecks.choose(page, OAK);
             require(intent().recipe().equals(OAK) && intent().selections().isEmpty(), "Root change retained old subtree pins");
             require(read(overlay(), "maximum") == null && read(overlay(), "draft") == null, "Root change retained old quantity/authority");
+            next(Phase.PREVIEW_OAK); return false;
+        }
+        if (phase == Phase.PREVIEW_OAK && popupReady()) {
+            var page = overlay().choicePage();
+            var spruce = page.cards().get(RecipeChoiceChecks.ids(page).indexOf(SPRUCE));
+            if (page.result(spruce).chain() == null) return false;
+            require(page.selected(OAK) && page.result(spruce).chain() != CraftingResultCode.CREATED
+                            && draft().view().primary().stream().anyMatch(s -> s.is(Items.OAK_BOAT)),
+                    "An unavailable variant probe changed the selected oak graph");
+            if (!captureChoicePage("popup-boat-oak")) return false;
+            // 同帧连续改两次，先让白桦木请求在途，再用橡木取代它。两次都没有确认权限。
+            // Switch twice before the next frame. Supersede the in-flight birch preview with oak, without authorizing either.
+            RecipeChoiceChecks.choose(page, BIRCH);
+            require(intent().recipe().equals(BIRCH), "Floating chooser ignored a second selection");
+            var oldRequest = intent();
+            dispatchPreview();
+            long stale = (long) read(overlay(), "inFlight");
+            RecipeChoiceChecks.choose(page, OAK);
+            require(intent().recipe().equals(OAK), "A pending preview swallowed the latest same-node choice");
+            dispatchPreview();
+            long latest = (long) read(overlay(), "inFlight");
+            require(stale != latest, "Rapid choices reused their request identity");
+            CraftingPlanOverlay.receiveLocal(new CraftingDetailPayloads.PreviewResponse(
+                    mc.player.containerMenu.containerId, stale, birchDraft), oldRequest, null, ClientBrowsePlanner.scopeVersion());
+            birchDraft = null;
+            require(draft() == null && latest == (long) read(overlay(), "inFlight") && read(overlay(), "pending") != null,
+                    "Late birch preview replaced or canceled the pending oak route");
+            next(Phase.RAPID_SWITCH); return false;
+        }
+        if (phase == Phase.RAPID_SWITCH && popupReady()) {
+            require(overlay().choicePage().selected(OAK) && intent().recipe().equals(OAK)
+                            && draft().view().primary().stream().anyMatch(s -> s.is(Items.OAK_BOAT)),
+                    "Live root graph does not match the latest selection");
+            PlanningClientFixture.key(256, 0);
+            require(CraftingPlanOverlay.active() && !overlay().choicePage().visible, "Esc did not return to the latest graph");
             next(Phase.REVIEW_AND_CONFIRM_OAK_VARIANT); return false;
         }
         if (phase == Phase.REVIEW_AND_CONFIRM_OAK_VARIANT && ready()) {
@@ -220,6 +296,10 @@ final class OutputVariantScenario {
             require(draft().view().consumed().stream().anyMatch(s -> s.is(Items.OAK_PLANKS) && s.getCount() == 5)
                     && draft().view().consumed().stream().noneMatch(s -> s.is(Items.BIRCH_PLANKS)), "Root switch retained old cost");
             require(((CraftingService.Maximum) read(overlay(), "maximum")).lowerBound() == 2, "Root switch retained birch MAX");
+            require(mc.player.getInventory().countItem(Items.BIRCH_PLANKS) == 5
+                            && mc.player.getInventory().countItem(Items.OAK_PLANKS) == 10
+                            && mc.player.getInventory().countItem(Items.OAK_BOAT) == 0,
+                    "Changing or dismissing a popup consumed materials before confirmation");
             clickButton("create"); next(Phase.VERIFY_OAK_COMMIT); return false;
         }
         if (phase == Phase.VERIFY_OAK_COMMIT && age > 25 && mc.player.getInventory().countItem(Items.OAK_BOAT) == 1) {
@@ -299,6 +379,21 @@ final class OutputVariantScenario {
         };
         NeoForge.EVENT_BUS.addListener(captureListener);
     }
+    private boolean captureChoicePage(String name) throws ReflectiveOperationException {
+        if (captured) { captured = false; return true; }
+        if (captureListener == null) {
+            RecipeChoiceChecks.point(1, 1);
+            captureListener = event -> {
+                cancelCapture();
+                event.getGuiGraphics().flush();
+                PlanningClientFixture.shot(name);
+                captured = true;
+            };
+            NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.LOWEST, captureListener);
+        }
+        return false;
+    }
+
     private static void assertTint(int pixel, RecipeButtonVisualState expected) {
         int red = pixel & 255, green = pixel >>> 8 & 255, blue = pixel >>> 16 & 255;
         require(red > 40, "Recipe-button color sample missed its background");
@@ -323,24 +418,34 @@ final class OutputVariantScenario {
         require(event.isCanceled(), "C leaked through UI");
         NeoForge.EVENT_BUS.post(new ScreenEvent.KeyReleased.Pre(screen, 67, 0, modifiers));
     }
-    private static void clickRoot() throws Exception {
-        var graph = read(overlay(), "graph");
-        var root = ((List<?>) read(graph, "cells")).stream().filter(c -> {
-            try { return read(c, "id").equals("0"); } catch (Exception e) { throw new RuntimeException(e); }
-        }).findFirst().orElseThrow();
-        var widget = (AbstractWidget) graph;
-        click(widget.getX() + (int) read(root, "x") + (int) read(graph, "panX") + 8,
-                widget.getY() + (int) read(root, "y") + (int) read(graph, "panY") + 8);
+    // 白桦木板有现货。重新投影后仍须说明跳过了这一步，不能把整条船的可制作性染到木板上。
+    // The boat uses stocked planks. Rebuilding the list must not turn a skipped plank operation green.
+    private static boolean stockProbeReady(RecipeChoicePage page) {
+        var card = page.cards().getFirst();
+        var verdict = page.result(card);
+        if (verdict.chain() == null) return false;
+        var skipped = CraftingPlanOverlay.text("chain_skips_recipe");
+        require(verdict.chain() == CraftingResultCode.CREATED
+                        && card.outputState(verdict, RecipeChoiceCard.environment(card.station())) == RecipeButtonVisualState.UNKNOWN
+                        && card.tooltip(verdict).contains(skipped),
+                "An available boat was misrepresented as a tested plank recipe");
+        return true;
     }
-    @SuppressWarnings("unchecked") private static void clickMaterial() throws Exception {
-        var graph = read(overlay(), "graph");
-        var material = ((List<?>) read(graph, "cells")).stream().filter(c -> {
-            try { return ((List<ItemStack>) read(c, "needs")).stream().anyMatch(s -> s.is(Items.BIRCH_PLANKS)); }
-            catch (Exception e) { throw new RuntimeException(e); }
-        }).findFirst().orElseThrow();
-        var widget = (AbstractWidget) graph;
-        click(widget.getX() + (int) read(material, "x") + (int) read(graph, "panX") + 8,
-                widget.getY() + (int) read(material, "y") + (int) read(graph, "panY") + 8);
+    private static boolean popupReady() throws Exception {
+        var self = overlay();
+        require(self.choicePage().visible && ((PlanGraphWidget) read(self, "graph")).visible
+                        && !((Button) read(self, "create")).active, "Popup did not keep the graph visible and read-only");
+        if (draft() == null || (boolean) read(self, "dirty")) return false;
+        require(read(read(self, "graph"), "view") == draft().view() && draft().token().equals(CraftingDetailPayloads.NO_TOKEN),
+                "The chooser displayed an unrelated route or acquired a confirmation token");
+        return true;
+    }
+    private static void dispatchPreview() throws Exception {
+        // 只提前消抖时钟，保留真实请求序号、目标与调度器预算。
+        // Advance only the debounce clock. Real preview sequences, intent and scheduler budgets remain in force.
+        set(overlay(), "changedAt", System.nanoTime() - 1_000_000_000L);
+        overlay().tick();
+        require("PREVIEW".equals(String.valueOf(read(overlay(), "pending"))), "Changed root did not request a local preview");
     }
     private static void clickButton(String name) throws Exception {
         var button = (Button) read(overlay(), name);

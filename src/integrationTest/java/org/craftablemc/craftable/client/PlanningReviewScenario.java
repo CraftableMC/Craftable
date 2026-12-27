@@ -20,6 +20,7 @@ import org.craftablemc.craftable.planner.CraftRequest;
  * English: Read-only candidate review, then real full and partial confirmations.
  * Owns review identities and intermediate UI checks, not the suite lifecycle. */
 final class PlanningReviewScenario {
+    private static final ResourceLocation BAMBOO_STICK = ResourceLocation.withDefaultNamespace("stick_from_bamboo_item");
     private Object menu;
     private long serverDetails;
     private long witnessBefore, fullSearchesBefore;
@@ -27,8 +28,11 @@ final class PlanningReviewScenario {
     private enum PartialRefresh { DISPLAY_PARTIAL, RESTORE_FULL, RESTORE_PARTIAL }
     private FullReview fullReview = FullReview.LOCAL_REVIEW;
     private PartialRefresh partialRefresh = PartialRefresh.DISPLAY_PARTIAL;
-    private int refreshedPanY;
+    private double refreshedPanY;
     private boolean preferenceLifecycleVerified;
+    private boolean returnedFromChoices;
+    private String editedStickPath;
+    private int stickX, stickY;
 
     String progress(Stage stage) {
         return switch (stage) {
@@ -48,8 +52,11 @@ final class PlanningReviewScenario {
 
     boolean tick(Stage stage, int age, Minecraft mc) throws Exception {
         if (stage == Stage.DIAGNOSTIC_LIFECYCLE_AND_GRAPH && ready()) {
+            RecipeChoiceChecks.point(1, 1);
             if (!DiagnosticLifecycleScenario.verify()) return false;
             GraphPresentationScenario.verify();
+            GraphStationScenario.verify();
+            GraphSummaryScenario.verify(mc);
             var draft = draft();
             require(draft.view().code() == CraftingResultCode.CREATED, "Full preview not craftable: " + draft.view().code());
             require(draft.view().operations().size() == 3, "Preview lost recursive steps");
@@ -61,13 +68,7 @@ final class PlanningReviewScenario {
             shot("graph");
             // 中文：走图命中测试与输入拦截，不用私有选择器调用替代玩家路径。
             // Exercise the graph hit-test and input interception, not a private chooser call.
-            var graph = field(overlay(), "graph");
-            var cells = (List<?>) field(graph, "cells");
-            var cell = cells.stream().filter(c -> {
-                try { return ((List<?>) field(c, "recipes")).contains("minecraft:stick"); }
-                catch (Exception e) { throw new RuntimeException(e); }
-            }).findFirst().orElseThrow();
-            var widget = (net.minecraft.client.gui.components.AbstractWidget) graph;
+            var widget = (PlanGraphWidget) field(overlay(), "graph");
             require(widget.getHeight() >= mc.screen.height * 0.65, "Graph still squeezed by toolbar");
             var create = (Button) field(overlay(), "create");
             var slider = (net.minecraft.client.gui.components.AbstractWidget) field(overlay(), "slider");
@@ -79,38 +80,69 @@ final class PlanningReviewScenario {
             var refresh = (Button) field(overlay(), "refresh");
             require(refresh.getWidth() == 20 && refresh.getY() < create.getY(), "Refresh is still a full-size primary action");
             require(allButtons(overlay()).stream().noneMatch(b -> b.visible && b.getY() < 34), "Old top navigation remains");
-            click(widget.getX() + (int) field(cell, "x") + (int) field(graph, "panX") + 8,
-                    widget.getY() + (int) field(cell, "y") + (int) field(graph, "panY") + 8);
+            clickNode(Items.STICK);
             return true;
-        } else if (stage == Stage.CANDIDATE_NAVIGATION && age == 30) {
+        } else if (stage == Stage.CANDIDATE_NAVIGATION && age == 30 && draft() != null) {
             // 中文：首材料悬停若干真实渲染帧后截图，重现后续槽位纹理覆盖其提示的反例。
             // Hover the first ingredient for several rendered frames before
             // capturing: this reproduces later-slot blits covering its tooltip.
-            int cx = mc.screen.width / 2, cy = Math.max(24, (mc.screen.height - 76) / 2 - 38);
-            var window = mc.getWindow();
-            org.lwjgl.glfw.GLFW.glfwSetCursorPos(window.getWindow(),
-                    (cx - 62.0) * window.getScreenWidth() / mc.screen.width,
-                    (cy + 25.0) * window.getScreenHeight() / mc.screen.height);
+            var page = overlay().choicePage();
+            int index = RecipeChoiceChecks.ids(page).indexOf(ResourceLocation.withDefaultNamespace("stick"));
+            RecipeChoiceChecks.reveal(page, index);
+            var stick = page.diagramBounds(index);
+            RecipeChoiceChecks.point(stick.left() + 18, stick.top() + 19);
         } else if (stage == Stage.CANDIDATE_NAVIGATION && age > 60 && field(overlay(), "pending") == null) {
             require(field(overlay(), "pane").toString().equals("CHOICES"), "Node click missed chooser");
             var states = (java.util.Map<?, ?>) field(overlay(), "candidateStates");
+            if (!states.containsKey(BAMBOO_STICK)) return false;
             require(states.get(ResourceLocation.withDefaultNamespace("stick")) == CraftingResultCode.CREATED, "Usable candidate not verified globally");
-            require(states.get(ResourceLocation.withDefaultNamespace("stick_from_bamboo_item")) != CraftingResultCode.CREATED, "Bamboo candidate falsely available");
+            require(states.get(BAMBOO_STICK) != CraftingResultCode.CREATED, "Bamboo candidate falsely available");
             shot("choices");
-            var next = (Button) field(overlay(), "nextChoice");
-            click(next.getX() + 5, next.getY() + 5);
-            require((int) field(overlay(), "choicePage") == 1, "Next recipe did not change card");
-            shot("bamboo-card");
-            var apply = (Button) field(overlay(), "applyChoice");
-            click(apply.getX() + 5, apply.getY() + 5);
+            RecipeChoiceChecks.point(1, 1);
+            WorkstationStripScenario.verifyPopup(overlay());
+            // 先把画布移出默认位置。否则重新居中也可能碰巧让同一根木棍留在原处。
+            // Pan away from the default position so recentering cannot accidentally keep the stick in place.
+            var graph = (PlanGraphWidget) field(overlay(), "graph");
+            var stick = graph.items().stream().filter(c -> c.icon().is(Items.STICK)).findFirst().orElseThrow();
+            int before = graph.y(stick);
+            RecipeChoiceChecks.scroll(graph.getRight() - 4, graph.getY() + graph.getHeight() / 2, 1);
+            require(graph.y(stick) != before, "Canvas did not move before changing the stick route");
+            editedStickPath = stick.paths.getFirst();
+            stickX = graph.x(stick);
+            stickY = graph.y(stick);
+            RecipeChoiceChecks.choose(overlay().choicePage(), BAMBOO_STICK);
+            var intent = (CraftRequest) field(overlay(), "intent");
+            require(intent.recipe().equals(PICK) && stick.paths.stream().allMatch(path -> BAMBOO_STICK.equals(intent.selections().get(path))),
+                    "Clicking an unavailable material did not preserve its identity in the pickaxe route");
             return true;
-        } else if (stage == Stage.UNAVAILABLE_PIN && ready()) {
+        } else if (stage == Stage.UNAVAILABLE_PIN && !returnedFromChoices && age > 15 && draft() != null
+                && !(boolean) field(overlay(), "dirty")) {
             require(org.craftablemc.craftable.network.CraftablePayloadHandlers.detailRequests() == serverDetails,
                     "Passive details/candidates/MAX still searched on server");
             Craftable.LOGGER.warn("LOCAL_DETAILS previews/candidates/MAX serverRequests=0");
             require(draft().view().code() != CraftingResultCode.CREATED, "Unavailable pin silently ignored");
             require(mc.player.getInventory().countItem(Items.STICK) == 0, "Candidate selection crafted materials");
+            var graph = (PlanGraphWidget) field(overlay(), "graph");
+            var chosen = (CraftRequest) field(overlay(), "intent");
+            require(overlay().choicePage().visible && graph.visible && field(graph, "view") == draft().view()
+                            && !((Button) field(overlay(), "create")).active,
+                    "Blocked pin left the previous graph or action available behind the chooser");
+            var stick = graph.items().stream().filter(c -> c.paths.contains(editedStickPath) && c.recipes.contains(BAMBOO_STICK))
+                    .findFirst().orElseThrow(() -> new AssertionError("Missing edited bamboo stick at " + editedStickPath));
+            int size = PlanGraphRouting.Node.ITEM;
+            require(graph.x(stick) == Math.clamp(stickX, graph.getX(), graph.getRight() - size)
+                            && graph.y(stick) == Math.clamp(stickY, graph.getY(), graph.getBottom() - size),
+                    "Changing the route shifted the edited stick from " + stickX + "," + stickY
+                            + " to " + graph.x(stick) + "," + graph.y(stick));
             shot("blocked-pin");
+            key(256, 0);
+            require(CraftingPlanOverlay.active() && !overlay().choicePage().visible && chosen.equals(field(overlay(), "intent")),
+                    "First Esc closed the graph or forgot the blocked pin");
+            returnedFromChoices = true;
+        } else if (stage == Stage.UNAVAILABLE_PIN && returnedFromChoices && ready()) {
+            require(draft().view().code() != CraftingResultCode.CREATED
+                            && BAMBOO_STICK.equals(((CraftRequest) field(overlay(), "intent")).selections().get(editedStickPath)),
+                    "Closing the popup replaced the missing route with the most recent probe");
             key(256, 0);
             require(!CraftingPlanOverlay.active() && mc.player.containerMenu == menu && mc.screen instanceof AmbientInventoryScreen,
                     "Esc closed/replaced the parent menu");
@@ -138,7 +170,7 @@ final class PlanningReviewScenario {
                         view.completedBatches(), view.nodes(), view.operations(), List.of(new ItemStack(Items.OAK_LOG, 2)),
                         view.primary(), view.surplus(), view.drops(), view.missing());
                 var field = overlay().getClass().getDeclaredField("draft"); field.setAccessible(true);
-                field.set(overlay(), new CraftingService.Draft(original.token(), changed, original.choices()));
+                field.set(overlay(), new CraftingService.Draft(original.token(), changed, original.choices(), original.timedOrder()));
                 click(create.getX() + 5, create.getY() + 5);
                 fullReview = FullReview.AUTHORITATIVE_REVIEW;
                 return false;
@@ -175,7 +207,7 @@ final class PlanningReviewScenario {
                 require(((CraftRequest) field(overlay(), "intent")).partial(), "Partial frontier was not selected for read-only display");
                 var graph = (PlanGraphWidget) field(overlay(), "graph");
                 graph.mouseScrolled(graph.getX() + 2, graph.getY() + 2, 0, 1);
-                refreshedPanY = (int) field(graph, "panY");
+                refreshedPanY = graph.worldY(0);
                 mc.getSingleplayerServer().execute(() -> {
                     var chest = (ChestBlockEntity) serverPlayer().serverLevel().getBlockEntity(CHEST);
                     chest.setItem(1, new ItemStack(Items.DIAMOND, 3)); chest.setChanged();
@@ -186,7 +218,7 @@ final class PlanningReviewScenario {
             if (partialRefresh == PartialRefresh.RESTORE_FULL) {
                 if (draft().view().code() != CraftingResultCode.CREATED) return false;
                 require(!((CraftRequest) field(overlay(), "intent")).partial(), "Automatic full refresh retained partial intent");
-                require((int) field(field(overlay(), "graph"), "panY") == refreshedPanY, "Automatic refresh reset graph position");
+                require(((PlanGraphWidget) field(overlay(), "graph")).worldY(0) == refreshedPanY, "Automatic refresh reset graph position");
                 require(mc.player.getInventory().countItem(Items.DIAMOND_PICKAXE) == 0, "Auto-refresh crafted without a click");
                 mc.getSingleplayerServer().execute(() -> {
                     var chest = (ChestBlockEntity) serverPlayer().serverLevel().getBlockEntity(CHEST);
@@ -196,7 +228,7 @@ final class PlanningReviewScenario {
                 return false;
             }
             if (draft().view().code() != CraftingResultCode.PARTIAL_CREATED) return false;
-            require(draft().view().code() == CraftingResultCode.PARTIAL_CREATED, "Missing diamond not shown as partial");
+            GraphSummaryScenario.verifyPartial(overlay());
             shot("partial-graph");
             require(((Button) field(overlay(), "create")).active, "Displayed partial action disabled");
             return true;

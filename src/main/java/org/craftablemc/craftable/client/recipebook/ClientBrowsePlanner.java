@@ -1,13 +1,22 @@
 package org.craftablemc.craftable.client.recipebook;
 
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import javax.annotation.Nullable;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ReceivingLevelScreen;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.item.crafting.RecipeManager;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.ScreenEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.craftablemc.craftable.Craftable;
 import org.craftablemc.craftable.client.ClientRequestSequence;
@@ -18,7 +27,9 @@ import org.craftablemc.craftable.execution.MainInventoryInsertion;
 import org.craftablemc.craftable.network.CraftingDetailPayloads;
 import org.craftablemc.craftable.network.CraftingWire;
 import org.craftablemc.craftable.planner.*;
+import org.craftablemc.craftable.recipe.CraftingRecipes;
 import org.craftablemc.craftable.recipe.PlanningInput;
+import org.craftablemc.craftable.workstation.WorkstationCapability;
 
 /** 中文：客户端线程上的唯一只读规划调度器，复用值求解器而不读取或修改服务端容器。
  * 静态配方知识可跨菜单复用；动态证据只属于一个不可变资源身份，其授权租约可独立过期。
@@ -29,7 +40,12 @@ import org.craftablemc.craftable.recipe.PlanningInput;
 @EventBusSubscriber(modid = Craftable.MOD_ID, value = Dist.CLIENT)
 public final class ClientBrowsePlanner {
     private static final PlanningInput.Catalog CATALOG = new PlanningInput.Catalog();
-    private static Object connection, recipeCollection, generation = new Object(), menu;
+    private static Object connection, level, recipeCollection, generation = new Object(), menu;
+    private static boolean versionBound;
+    private static final long LOADING_SLICE = 24_000_000L;
+    private static final long LOADING_TOTAL = 400_000_000L;
+    private static long loadingRemaining;
+    private static long latestExpiry = Long.MIN_VALUE;
     private static long recipeVersion = -1, revision, sentAt = Long.MIN_VALUE;
     private static int menuId;
     private static final Turns TURNS = new Turns();
@@ -76,6 +92,63 @@ public final class ClientBrowsePlanner {
         }
     }
 
+    /** 登录时注册表已绑定，配方尚未替换。只在本连接收到配方后提前处理静态数据，绝不等包或申请租约。
+     * Login has bound registries but no recipes yet. Start static work on this connection's recipe packet only.
+     * Never wait for another packet or request a browsing lease here. */
+    public static void recipesSynced(RecipeManager manager) {
+        var mc = Minecraft.getInstance();
+        if (mc.level == null || mc.getConnection() == null || manager != mc.level.getRecipeManager()) return;
+        observeWorld(mc);
+        recipeCollection = manager.getRecipes();
+        recipesChanged();
+        if (mc.screen instanceof ReceivingLevelScreen) {
+            loadingRemaining = LOADING_TOTAL;
+            warmDuringLoad(mc, LOADING_SLICE);
+        }
+    }
+
+    // 在原版判断能否关掉加载界面之前推进一片。大目录用完加载额度后，仍由正常 tick 接着同一游标做。
+    // Advance before vanilla can dismiss its loading screen. Large catalogs continue at the same cursor on regular ticks.
+    @SubscribeEvent
+    public static void loadingTick(ClientTickEvent.Pre event) {
+        if (loadingRemaining > 0) warmDuringLoad(Minecraft.getInstance(), LOADING_SLICE);
+    }
+
+    // 本机重连有时只留下两个 tick。关屏时可再用一小段剩余额度，不等同步，也不要求建完。
+    // A local reconnect may leave just two ticks. Spend a bounded part of the balance on close, never wait for packets or completion.
+    @SubscribeEvent
+    public static void loadingFinished(ScreenEvent.Closing event) {
+        if (loadingRemaining > 0 && event.getScreen() instanceof ReceivingLevelScreen) {
+            warmDuringLoad(Minecraft.getInstance(), 80_000_000L);
+            loadingRemaining = 0;
+        }
+    }
+
+    private static void warmDuringLoad(Minecraft mc, long slice) {
+        if (!(mc.screen instanceof ReceivingLevelScreen) || mc.level != level || connection != mc.getConnection()
+                || recipeCollection != mc.level.getRecipeManager().getRecipes()
+                || !RecipeBookProjection.modeAllowed() || !CraftableClientConfig.recipeBookEnhancementsEnabled()) {
+            loadingRemaining = 0;
+            return;
+        }
+        long start = System.nanoTime();
+        advanceCatalog(mc, mc.level.getRecipeManager().getRecipes(), start, Math.min(loadingRemaining, slice));
+        loadingRemaining = CATALOG.state() == PlanningInput.Catalog.State.BUILDING
+                ? loadingRemaining - (System.nanoTime() - start) : 0;
+    }
+
+    private static void observeWorld(Minecraft mc) {
+        if (connection != mc.getConnection()) {
+            disconnect();
+            connection = mc.getConnection();
+        } else if (level != mc.level) {
+            // 换维度可复用同一连接的配方，但资源和菜单授权不能带过去。
+            // A dimension change can reuse the connection's recipes, never its inventory or menu authority.
+            invalidate();
+        }
+        level = mc.level;
+    }
+
     @SubscribeEvent
     public static void tick(ClientTickEvent.Post event) {
         long sliceStart = System.nanoTime();
@@ -91,15 +164,24 @@ public final class ClientBrowsePlanner {
             if (connection != null) disconnect();
             return;
         }
-        if (connection != mc.getConnection()) { disconnect(); connection = mc.getConnection(); }
+        observeWorld(mc);
         var collection = mc.level.getRecipeManager().getRecipes();
+        if (recipeCollection == null && collection.isEmpty()) return;
         if (recipeCollection != collection) { recipeCollection = collection; recipesChanged(); }
-        boolean open = RecipeBookProjection.modeAllowed() && CraftableClientConfig.recipeBookEnhancementsEnabled()
-                && (RecipeBookProjection.component(mc.screen) != null || org.craftablemc.craftable.client.CraftingPlanOverlay.active());
-        if (!open) { closeView(); return; }
+        boolean enabled = RecipeBookProjection.modeAllowed() && CraftableClientConfig.recipeBookEnhancementsEnabled();
+        boolean open = enabled && (RecipeBookProjection.component(mc.screen) != null
+                || org.craftablemc.craftable.client.CraftingPlanOverlay.active());
+        if (!open) {
+            closeView();
+            // 中文：只预热已同步的静态目录。资源请求、搜索和授权仍由实际页面驱动。
+            // Warm only the synced static catalog. Resource requests, search and authority still require an active view.
+            if (enabled && !collection.isEmpty()) advanceCatalog(mc, collection, sliceStart, 2_000_000L);
+            return;
+        }
         if (menu != mc.player.containerMenu) {
             closeView(); menu = mc.player.containerMenu; menuId = mc.player.containerMenu.containerId;
             revision = ClientRequestSequence.next();
+            latestExpiry = Long.MIN_VALUE;
             ClientRecipeStatusStore.beginLocal();
         }
         long now = mc.level.getGameTime();
@@ -142,22 +224,20 @@ public final class ClientBrowsePlanner {
         }
         boolean fresh = grant != null && snapshot != null && grant.session().equals(snapshot.session())
                 && grant.resources() == snapshot.resources() && matchesRules(snapshot, grant) && now <= grant.expires();
-        if (grant == null) { ClientRecipeStatusStore.authorizeLocal(false); return; }
-        CATALOG.observe(connection, generation, collection, mc.level.registryAccess());
-        if (CATALOG.state() == PlanningInput.Catalog.State.BUILDING) {
+        if ((grant != null || !collection.isEmpty()) && advanceCatalog(mc, collection, sliceStart, 2_000_000L)) {
             ClientRecipeStatusStore.authorizeLocal(false);
-            long remaining = 2_000_000L - (System.nanoTime() - sliceStart);
-            if (remaining > 0) CATALOG.advance(remaining);
-            return; // 中文：目录和搜索不能在同 tick 各获 2ms。 English: Catalog and search never each receive a 2 ms slice in one tick.
+            return;
         }
-        if (CATALOG.state() != PlanningInput.Catalog.State.READY || snapshot == null || grant == null) return;
+        if (grant == null) { ClientRecipeStatusStore.authorizeLocal(false); return; }
+        if (!catalogReady() || snapshot == null) return;
         var currentPersonalMode = CraftableClientConfig.partialMode();
         var effectivePolicy = snapshot.directPreparation().executionPolicy().restrict(CraftableClientConfig.partialPolicy());
         var effectivePreparation = snapshot.directPreparation().restrict(effectivePolicy);
         boolean personalChanged = personalMode != currentPersonalMode;
         boolean rebind = input == null || !effectivePreparation.equals(boundPreparation);
         if (rebind) {
-            input = CATALOG.bind(snapshot.workbench(), snapshot.limitedCrafting(), snapshot.unlocked(), effectivePreparation);
+            input = CATALOG.bind(snapshot.workbench(), snapshot.limitedCrafting(), snapshot.unlocked(), effectivePreparation,
+                    snapshot.furnaceMask(), snapshot.maxFurnaceBatches(), grant.unavailableMask());
             boundPreparation = effectivePreparation;
         }
         boolean agrees = input.fingerprint().equals(grant.fingerprint());
@@ -185,6 +265,16 @@ public final class ClientBrowsePlanner {
         // caps cached projections/queue scans on unusually fast machines.
         for (int dispatched = 0; dispatched < 64 && System.nanoTime() - sliceStart < 2_000_000L; dispatched++)
             if (!dispatch(sliceStart)) break;
+    }
+
+    /** 构建中只用本 tick 剩余预算，调用者将搜索留到下一 tick。
+     * In-progress builds use only the remaining tick budget and the caller defers search until the next tick. */
+    private static boolean advanceCatalog(Minecraft mc, Collection<RecipeHolder<?>> recipes, long sliceStart, long allowance) {
+        CATALOG.observe(connection, generation, recipes, mc.level.registryAccess());
+        if (CATALOG.state() != PlanningInput.Catalog.State.BUILDING) return false;
+        long remaining = allowance - (System.nanoTime() - sliceStart);
+        if (remaining > 0) CATALOG.advance(remaining);
+        return true;
     }
 
     /** 中文：按有界 3:1 公平性续算现有任务，缓存投影也占前台回合；不为每个任务重开整段 tick 预算。
@@ -253,6 +343,13 @@ public final class ClientBrowsePlanner {
 
     private static boolean needsSearch(ResourceLocation id) {
         if (ClientRecipeStatusStore.computed(id) || !ClientRecipeStatusStore.canRecord(id)) return false;
+        // 工作站和解锁拒绝已经由本次验证过的快照确定，不启动必然只返回同一拒绝的数量搜索。
+        // A verified snapshot already determines station and unlock refusals; no quantity search can change that result.
+        var unavailable = input.unavailable(input.find(id));
+        if (unavailable != null) {
+            ClientRecipeStatusStore.completeLocal(id, SearchResult.blocked(unavailable), null, false);
+            return false;
+        }
         // 中文：每次分配前都检查共享必要条件，不能只检早先 64 个 ID；快速派发不得绕过闭包而对数百排除根做数量搜索。
         // Test the shared necessary condition before *every* allocation, not
         // only an earlier batch of 64 IDs. Faster dispatch must not bypass the
@@ -280,7 +377,7 @@ public final class ClientBrowsePlanner {
         var allRefs = snapshot.references();
         var search = new CraftSearch(input, mathematical(request, diagnostic), snapshot.sources(), SearchBudget.resumable(8_000_000L),
                 snapshot.maxPlanSteps(),
-                plan -> MainInventoryInsertion.simulate(inventory, snapshot.inventoryMaximum(), plan,
+                plan -> deferredDelivery(plan) ? null : MainInventoryInsertion.simulate(inventory, snapshot.inventoryMaximum(), plan,
                         playerRefs, allRefs, request.allowDrops()).failure()).withReachability(closure);
         requestCeiling(search, owner);
         var evidence = ClientRecipeStatusStore.evidence(request);
@@ -295,7 +392,7 @@ public final class ClientBrowsePlanner {
      * The original intent still controls display, witnesses and server actions; the mathematical model cannot loosen personal permissions. */
     private static CraftRequest mathematical(CraftRequest request, boolean diagnostic) {
         return new CraftRequest(request.recipe(), request.batches(), diagnostic, request.allowDrops(),
-                CraftRequest.PartialPolicy.EXPLICIT_SAFE, request.selections());
+                CraftRequest.PartialPolicy.EXPLICIT_SAFE, request.selections(), request.inputs());
     }
 
     public static long scopeVersion() { return scopeVersion; }
@@ -311,9 +408,9 @@ public final class ClientBrowsePlanner {
      * English: Export only a published review or matching single retained complete plan; missing/partial plans use the explicit server path.
      * Export neither re-searches nor adds another plan cache, and the witness remains untrusted input for server validation. */
     public static org.craftablemc.craftable.planner.CraftPlan.Witness witness(CraftRequest request) {
-        if (!ready() || request.partial()) return null;
+        if (!ready() || request.partial() || !request.inputs().isEmpty()) return null;
         var displayed = org.craftablemc.craftable.client.CraftingPlanOverlay.reviewWitness(effective(request), scopeVersion);
-        if (displayed != null) return displayed;
+        if (displayed != null && displayed.steps().stream().noneMatch(step -> step.inputs().size() == 1)) return displayed;
         if (retainedRequest == null || retainedResult == null
                 || !effective(request).withPartial(false).equals(retainedRequest.withPartial(false))) return null;
         return boundedWitness(request, retainedResult);
@@ -323,10 +420,14 @@ public final class ClientBrowsePlanner {
      * English: A bounded, untrusted replay description of the actual displayed result,
      * not another retained plan or an execution authorization. */
     private static CraftPlan.Witness boundedWitness(CraftRequest request, SearchResult result) {
-        if (!ready() || request.partial() || result.code() != org.craftablemc.craftable.api.CraftingResultCode.CREATED
+        if (!ready() || request.partial() || !request.inputs().isEmpty()
+                || result.code() != org.craftablemc.craftable.api.CraftingResultCode.CREATED
                 || !result.completeSearch()) return null;
         try {
-            var witness = result.plan().filter(plan -> !plan.partial())
+            // 炉步骤需服务端复验燃料/时长/返还物，不以旧合成格见证协议重放。
+            // Cooking needs server fuel/time/remainder validation, not the crafting-grid witness protocol.
+            var witness = result.plan().filter(plan -> !plan.partial()
+                            && plan.steps().stream().noneMatch(step -> step.gridSize() == 1))
                     .map(plan -> org.craftablemc.craftable.planner.CraftPlan.Witness.from(plan, snapshot)).orElse(null);
             return witness != null && CraftingDetailPayloads.fitsWitness(request, witness, Minecraft.getInstance().level.registryAccess())
                     ? witness : null;
@@ -337,11 +438,86 @@ public final class ClientBrowsePlanner {
     public static boolean ready() {
         var mc = Minecraft.getInstance();
         return input != null && closure != null && snapshot != null && grant != null && mc.level != null
+                && mc.level == level && mc.getConnection() == connection
                 && personalMode == CraftableClientConfig.partialMode()
                 && policy == snapshot.directPreparation().executionPolicy().restrict(CraftableClientConfig.partialPolicy())
                 && snapshot.session().equals(grant.session()) && snapshot.resources() == grant.resources()
                 && matchesRules(snapshot, grant)
                 && mc.level.getGameTime() <= grant.expires() && input.fingerprint().equals(grant.fingerprint());
+    }
+
+    /** 详情仅展示当前菜单已确认可用的工作站；等待新快照或续约时不展示旧状态。
+     * Details show confirmed stations for the current menu. Hide stale status while renewing the snapshot or lease. */
+    public static int availableWorkstations() {
+        if (!hasCurrentEnvironment()) return 0;
+        return snapshot.furnaceMask() | (snapshot.workbench() ? WorkstationCapability.CRAFTING_3X3.bit() : 0);
+    }
+
+    /** 只读提示，未续租时由 ready() 单独阻止操作。 / Advisory only. Readiness gates actions during lease gaps. */
+    @Nullable
+    public static org.craftablemc.craftable.api.CraftingResultCode orderLimit() {
+        return hasCurrentEnvironment() ? grant.orderLimit() : null;
+    }
+
+    private static boolean hasCurrentEnvironment() {
+        var mc = Minecraft.getInstance();
+        return mc.player != null && mc.player.containerMenu == menu && mc.getConnection() == connection && ready();
+    }
+
+    /** 选择页仅过滤明确缺少的环境。暂不可用的工位仍存在，材料、解锁和整链可行性另算。
+     * Only ABSENT is filterable. Inactive stations still exist. Materials, unlocks and chain feasibility are separate. */
+    public enum StationStatus { UNKNOWN, ABSENT, UNAVAILABLE, AVAILABLE }
+
+    public static StationStatus stationStatus(WorkstationCapability station) {
+        if (station == WorkstationCapability.CRAFTING_2X2) return StationStatus.AVAILABLE;
+        if (!hasCurrentEnvironment()) return StationStatus.UNKNOWN;
+        if ((grant.unavailableMask() & station.bit()) != 0) return StationStatus.UNAVAILABLE;
+        boolean present = station == WorkstationCapability.CRAFTING_3X3
+                ? snapshot.workbench() : (snapshot.furnaceMask() & station.bit()) != 0;
+        return present ? StationStatus.AVAILABLE : StationStatus.ABSENT;
+    }
+
+    /** 快照未确定时不能用客户端默认值承诺即时完成。
+     * Until the snapshot is current, a local default cannot promise instant delivery. */
+    @Nullable
+    public static Boolean timeCompression() {
+        return hasCurrentEnvironment() ? snapshot.timeCompression() : null;
+    }
+
+    /** 只统计获准用于加工的现货。未减去同一计划中的其他用料，不能证明整单可行。
+     * Count authorized stock, before competing uses in this plan. It cannot prove feasibility. */
+    @Nullable
+    public static Map<Item, Integer> fuelStock(WorkstationCapability station) {
+        if (!hasCurrentEnvironment()) return null;
+        var allowed = CATALOG.fuelItems(station);
+        var totals = new HashMap<Item, Integer>();
+        for (var source : snapshot.inputs()) {
+            var stack = source.stack();
+            if (allowed.contains(stack.getItem()) && !CraftingRecipes.protectedStack(stack))
+                totals.merge(stack.getItem(), stack.getCount(), Integer::sum);
+        }
+        return Map.copyOf(totals);
+    }
+
+    private static boolean currentFuelCatalog() {
+        var mc = Minecraft.getInstance();
+        return mc.level != null && mc.getConnection() == connection && mc.level.getRecipeManager().getRecipes() == recipeCollection
+                && (input == null || grant == null || input.fingerprint().equals(grant.fingerprint()));
+    }
+
+    public static Set<Item> fuelItems(WorkstationCapability station) {
+        return currentFuelCatalog() ? CATALOG.fuelItems(station) : Set.of();
+    }
+
+    /** 只用于识别重载前的静态展示数据。资源和授权仍按各自的作用域判断。
+     * Identify stale display data after reload. Resources and permissions still have their own scopes. */
+    public static Object catalogGeneration() { return generation; }
+
+    /** 续租不改变配方的静态计量。换连接、重载或目录不一致时不能沿用旧值。
+     * Lease renewal leaves static costs intact. Don't reuse them after reconnect, reload or a catalog mismatch. */
+    @Nullable
+    public static PlanningInput.FuelSample fuelSample(WorkstationCapability station, @Nullable Item item, long frame) {
+        return currentFuelCatalog() ? CATALOG.fuelSample(station, item, frame) : null;
     }
 
     /** 中文：从原版按钮组构建有界根卡片，不将其当作递归 OR 需求。
@@ -393,7 +569,7 @@ public final class ClientBrowsePlanner {
     }
     private static CraftRequest effective(CraftRequest request) {
         return new CraftRequest(request.recipe(), request.batches(), request.partial(),
-                request.allowDrops() && drops, request.policy().restrict(policy), request.selections());
+                request.allowDrops() && drops, request.policy().restrict(policy), request.selections(), request.inputs());
     }
 
     public static void cancelDetails() {
@@ -513,12 +689,12 @@ public final class ClientBrowsePlanner {
     private static void retainMaximum(CraftRequest request, SearchResult result) {
         if (result.plan().isEmpty() || result.plan().orElseThrow().partial()) return;
         var plan = result.plan().orElseThrow();
-        var delivery = MainInventoryInsertion.simulate(snapshot.inventory(), snapshot.inventoryMaximum(),
+        var delivery = deferredDelivery(plan) ? null : MainInventoryInsertion.simulate(snapshot.inventory(), snapshot.inventoryMaximum(),
                 plan, snapshot.playerReferences(), snapshot.references(), request.allowDrops());
-        var view = PlanView.from(input, request, result, delivery.drops(),
+        var view = PlanView.from(input, request, result, delivery == null ? List.of() : delivery.drops(),
                 snapshot.sources().stream().map(ResourceLedger.Source::stack).toList());
         var candidate = new org.craftablemc.craftable.execution.CraftingService.Draft(
-                CraftingDetailPayloads.NO_TOKEN, view, new PlanView.Choices(List.of(), false));
+                CraftingDetailPayloads.NO_TOKEN, view, new PlanView.Choices(List.of(), false), deferredDelivery(plan));
         // 中文：MAX 可能从不渲染；保留唯一复用计划前须检查完整投影而非小型输入证据。失败保留前槽和完整结论，真正预览仍另编码选择卡。
         // MAX may never be rendered. Check its complete projection before
         // keeping the one reusable plan, not just its smaller input witness.
@@ -532,7 +708,7 @@ public final class ClientBrowsePlanner {
 
     private static void publishPreview(DetailWork work, SearchResult result) {
         detail = null;
-        var delivery = result.plan().map(plan -> MainInventoryInsertion.simulate(snapshot.inventory(),
+        var delivery = result.plan().filter(plan -> !deferredDelivery(plan)).map(plan -> MainInventoryInsertion.simulate(snapshot.inventory(),
                 snapshot.inventoryMaximum(), plan, snapshot.playerReferences(), snapshot.references(), work.request.allowDrops()));
         var view = PlanView.from(input, work.request, result,
                 delivery.map(MainInventoryInsertion.Delivery::drops).orElse(List.of()),
@@ -541,7 +717,10 @@ public final class ClientBrowsePlanner {
         // Local displays deliberately have no token. The only authority path
         // remains a fresh server review followed by its one-use confirmation.
         var draft = CraftingDetailPayloads.boundedLocal(new org.craftablemc.craftable.execution.CraftingService.Draft(
-                CraftingDetailPayloads.NO_TOKEN, view, view.choices(input, work.request, work.path)),
+                CraftingDetailPayloads.NO_TOKEN, view, view.choices(input, work.request, work.path),
+                view.complete() && !view.primary().isEmpty() && result.plan().filter(plan ->
+                        !plan.partial() || result.completeSearch() && work.request.policy() != CraftRequest.PartialPolicy.NEVER)
+                        .filter(ClientBrowsePlanner::deferredDelivery).isPresent()),
                 Minecraft.getInstance().level.registryAccess());
         if (draft.view() != view) {
             retainedRequest = null; retainedResult = null;
@@ -583,13 +762,22 @@ public final class ClientBrowsePlanner {
      * Renewal of unchanged resources reuses mathematical evidence without granting another search allowance. */
     public static void receive(CraftingDetailPayloads.BrowseLease value) {
         if (!accepts(value.menuId(), value.revision())) return;
-        if (value.recipes() < recipeVersion) return;
+        // 同一菜单的续租有固定时长。即使资源版本没变，旧包也不能撤销新的满额或释放通知。
+        // Fixed-duration renewals are ordered within this menu, even when only order capacity changes.
+        if (value.recipes() < recipeVersion || value.expires() < latestExpiry) return;
         if (snapshot != null && snapshot.session().equals(value.session()) && value.resources() < snapshot.resources()) return;
-        if (recipeVersion != value.recipes()) {
-            recipeVersion = value.recipes(); generation = new Object(); CATALOG.clear(); input = null;
+        // 中文：首个租约只绑定服务端版本，复用按本地同步世代预热的目录。使用前仍核对指纹。
+        // The first lease binds the server version to the prewarmed local catalog. Consumption still checks the fingerprint.
+        // 本地重载后保留旧版本下界拒绝迟到包，新目录只绑定一次。服务端单独换代仍须退役旧数据。
+        // Retain the version floor across local reloads, but bind the fresh catalog only once. A server-only change still invalidates it.
+        if (versionBound && recipeVersion != value.recipes()) {
+            generation = new Object(); CATALOG.clear(); input = null;
             ClientRecipeStatusStore.beginLocal(); // 中文：配方重载不同于库存刷新。 English: A recipe reload is not an inventory refresh.
             resetCalculations();
         }
+        recipeVersion = value.recipes();
+        versionBound = true;
+        latestExpiry = value.expires();
         grant = value;
         org.craftablemc.craftable.client.menu.AmbientInventoryEvents.receiveRules(value.settings(), value.workbench());
         if (snapshot != null && (!snapshot.session().equals(value.session()) || snapshot.resources() != value.resources())) {
@@ -631,15 +819,23 @@ public final class ClientBrowsePlanner {
 
     private static boolean accepts(int id, long version) {
         var mc = Minecraft.getInstance();
-        return menu != null && mc.player != null && mc.player.containerMenu == menu && id == menuId && version == revision;
+        return mc.level != null && mc.level == level && mc.getConnection() == connection
+                && menu != null && mc.player != null && mc.player.containerMenu == menu && id == menuId && version == revision;
     }
 
     private static boolean matchesRules(BrowsingSnapshot values, CraftingDetailPayloads.BrowseLease lease) {
         var rules = lease.rules();
         return values.maxPlanSteps() == rules.maxPlanSteps() && values.maxBatches() == rules.maxBatches()
+                && values.workbench() == lease.workbench() && values.furnaceMask() == lease.furnaceMask()
+                && values.timeCompression() == rules.timeCompression() && values.maxFurnaceBatches() == rules.maxFurnaceBatches()
                 && values.directPreparation().equals(rules.directPreparation())
                 && values.allowDrops() == (rules.surplusDelivery()
                         == org.craftablemc.craftable.config.CraftableServerConfig.SurplusDelivery.DROP_OVERFLOW);
+    }
+
+    /** 关闭压缩的炉链在完成后领取；规划时不能用当前容量拒绝未来交付。 / Uncompressed cooking is collected later; current capacity cannot reject that future delivery during planning. */
+    private static boolean deferredDelivery(CraftPlan plan) {
+        return plan.requiresTimedOrder(snapshot.timeCompression());
     }
 
     private static void abandon(Task task) {
@@ -700,6 +896,8 @@ public final class ClientBrowsePlanner {
     }
 
     public static void recipesChanged() {
+        loadingRemaining = 0;
+        versionBound = false;
         generation = new Object(); CATALOG.clear(); input = null;
         invalidate();
     }
@@ -721,7 +919,9 @@ public final class ClientBrowsePlanner {
     }
 
     public static void disconnect() {
-        closeView(); CATALOG.clear(); connection = recipeCollection = null; recipeVersion = -1;
+        closeView(); CATALOG.clear(); connection = level = recipeCollection = null; recipeVersion = -1;
+        loadingRemaining = 0;
+        versionBound = false;
         generation = new Object(); foreground = hidden = hovered = List.of();
         ClientRecipeStatusStore.clear();
     }
@@ -733,6 +933,7 @@ public final class ClientBrowsePlanner {
     public static long lastTickNanos() { return lastTickNanos; }
     public static long foregroundSlices() { return foregroundSlices; }
     public static long hiddenSlices() { return hiddenSlices; }
+    public static boolean catalogReady() { return CATALOG.state() == PlanningInput.Catalog.State.READY; }
     public static int catalogBuilds() { return CATALOG.builds(); }
     static final class Turns {
         private int consecutive;

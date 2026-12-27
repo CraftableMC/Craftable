@@ -65,10 +65,7 @@ public final class BrowseSchedulingProbe {
             // while an un-runnable detail intent cannot starve hidden work.
             var lease = (org.craftablemc.craftable.network.CraftingDetailPayloads.BrowseLease)
                     field(ClientBrowsePlanner.class, null, "grant");
-            ClientBrowsePlanner.receive(new org.craftablemc.craftable.network.CraftingDetailPayloads.BrowseLease(
-                    lease.menuId(), lease.revision(), lease.session(), lease.recipes(), lease.resources(),
-                    Minecraft.getInstance().level.getGameTime() - 1, lease.fingerprint(), null,
-                    lease.settings(), lease.workbench(), lease.rules()));
+            LeaseReadinessScenario.expire(lease);
         }
         head = field(ClientBrowsePlanner.class, null, "background");
         if (head != null) {

@@ -5,16 +5,24 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.CraftingInput;
+import net.minecraft.world.level.Level;
 import org.craftablemc.craftable.Craftable;
 import org.craftablemc.craftable.api.CraftingResultCode;
 import org.craftablemc.craftable.config.CraftableServerConfig;
+import org.craftablemc.craftable.config.DirectPreparationPolicy;
+import org.craftablemc.craftable.config.EnvironmentScanSettings;
 import org.craftablemc.craftable.environment.EnvironmentSnapshot;
 import org.craftablemc.craftable.environment.EnvironmentSnapshotService;
 import org.craftablemc.craftable.planner.CraftPlan;
 import org.craftablemc.craftable.planner.CraftRequest;
 import org.craftablemc.craftable.planner.CraftSearch;
+import org.craftablemc.craftable.planner.PlanView;
 import org.craftablemc.craftable.planner.ResourceLedger;
 import org.craftablemc.craftable.planner.SearchBudget;
 import org.craftablemc.craftable.planner.SearchResult;
@@ -31,11 +39,28 @@ public final class CraftingService {
     // 仅主线程拥有；防止同步钩子重入同一玩家，不是跨线程锁。
     // Server-thread-owned reentrancy guard for synchronous hooks, not a cross-thread lock.
     private static final Set<UUID> ACTIVE = new HashSet<>();
+    private static final LongSupplier NANO_TIME = System::nanoTime;
     private static final boolean WITNESS_TIMING_ENABLED = Boolean.getBoolean("craftable.witnessTiming");
     // 单调结构计数器不保留计划或逐请求遥测，不能充当授权状态。
     // Monotonic structural counters; no plans or per-request telemetry retained, and no authority is granted.
     static long activeFullSearches, activePartialSearches, witnessValidations;
     private CraftingService() {}
+
+    /** 专服没有客户端先用这些类型。只解析首次请求所需的构造器、模式映射和原版空合成格，
+     * 不访问世界、读取玩家设置或试跑配方。
+     * A dedicated server has no client to link these types first. Resolve constructor metadata, the policy
+     * mapping and the vanilla empty grid without touching worlds, reading player settings or trying recipes. */
+    public static void preloadTypes() {
+        for (var type : List.of(CraftSearch.class, ResourceLedger.class, CraftPlan.class, CraftRequest.class,
+                // 普通 C 不会加载详情的节点和操作类型，专服首次审阅仍需在原预算内生成整张图。
+                // Plain C does not link view nodes or operations. The first dedicated review still owes a full view on budget.
+                PlanView.class, SearchBudget.class, SearchResult.class, CraftingService.class, MainInventoryInsertion.class,
+                CraftingTransaction.class, ProcessingStations.class, CraftingInput.Positioned.EMPTY.input().getClass())) {
+            type.getDeclaredConstructors();
+            for (var nested : type.getDeclaredClasses()) nested.getDeclaredConstructors();
+        }
+        DirectPreparationPolicy.Mode.fromRequestPolicy(CraftRequest.PartialPolicy.WHITELIST);
+    }
 
     /**
      * 普通 C 只请求一次完整合成；部分意图必须链接服务端已记录的同目标缺料结果。
@@ -65,9 +90,7 @@ public final class CraftingService {
     static Draft preview(ServerPlayer player, CraftRequest request, String choicePath,
             CraftPlan.Witness witness, long sequence, SearchBudget testBudget, LongSupplier remainingNanos) {
         long timingStart = WITNESS_TIMING_ENABLED ? System.nanoTime() : 0;
-        if (!validContext(player)) return new Draft(new UUID(0, 0),
-                org.craftablemc.craftable.planner.PlanView.failed(CraftingResultCode.INVALID_CONTEXT),
-                new org.craftablemc.craftable.planner.PlanView.Choices(List.of(), false));
+        if (!validContext(player)) return failedDraft(CraftingResultCode.INVALID_CONTEXT);
         CraftingSessions.discardOffer(player);
         if (witness != null && (!CraftingSessions.acceptSequence(player, sequence)
                 || !CraftingSessions.acceptsWitness(player, witness)))
@@ -77,7 +100,7 @@ public final class CraftingService {
                 return failedDraft(CraftingResultCode.SEARCH_BUDGET_EXCEEDED);
             var snapshot = EnvironmentSnapshotService.fresh(player);
             long timingScan = WITNESS_TIMING_ENABLED ? System.nanoTime() : 0;
-            var allowance = testBudget == null ? planningBudget(remainingNanos, System::nanoTime) : testBudget;
+            var allowance = testBudget == null ? planningBudget(remainingNanos, NANO_TIME) : testBudget;
             if (allowance == null)
                 return failedDraft(CraftingResultCode.SEARCH_BUDGET_EXCEEDED);
             var prepared = witness == null ? prepare(player, request, snapshot, allowance)
@@ -89,7 +112,7 @@ public final class CraftingService {
             var available = new ArrayList<net.minecraft.world.item.ItemStack>();
             for (var source : sources(snapshot)) {
                 var stack = source.stack();
-                if (!CraftingRecipes.protectedStack(stack)) available.add(stack);
+                if (CraftingRecipes.planningStack(stack)) available.add(stack);
             }
             var view = org.craftablemc.craftable.planner.PlanView.from(prepared.recipes(), prepared.request(),
                     prepared.result(), prepared.delivery().drops(), available);
@@ -101,18 +124,23 @@ public final class CraftingService {
                         "after-view", timingStart, timingScan, timingPrepare, timingView, timingChoices);
             // 显示不完整不能授权未披露的计划；部分诊断还须显式意图和有效策略。
             // Incomplete display cannot authorize an undisclosed plan; partial diagnostics also need intent and policy.
-            UUID token = view.complete() && (!view.primary().isEmpty())
-                    && (prepared.result().plan().filter(CraftPlan::partial).isEmpty()
-                        || request.partial() && prepared.request().policy() != CraftRequest.PartialPolicy.NEVER)
-                    ? CraftingSessions.offer(player, prepared, witness != null) : new UUID(0, 0);
-            return timedDraft(new Draft(token, view, choices), "return",
+            var plan = prepared.result().plan().orElse(null);
+            boolean eligible = view.complete() && !view.primary().isEmpty() && plan != null
+                    && (!plan.partial() || prepared.result().completeSearch() && request.partial()
+                        && prepared.request().policy() != CraftRequest.PartialPolicy.NEVER);
+            boolean timedOrder = eligible && plan.requiresTimedOrder(prepared.rules().timeCompression());
+            // 名额在审阅与开工之间仍可能变化。保留图和用料，满额时不发令牌。
+            // Review does not reserve capacity. Keep the graph and costs, but issue no token at the limit.
+            var limit = timedOrder ? FurnaceJobs.orderLimit(player) : null;
+            if (limit != null) view = view.withOrderLimit(limit);
+            UUID token = eligible && limit == null ? CraftingSessions.offer(player, prepared, witness != null) : new UUID(0, 0);
+            return timedDraft(new Draft(token, view, choices, timedOrder), "return",
                     timingStart, timingScan, timingPrepare, timingView, timingChoices);
         } catch (IllegalArgumentException rejected) {
             return failedDraft(CraftingResultCode.ENVIRONMENT_CHANGED);
         } catch (RuntimeException exception) {
             Craftable.LOGGER.error("Plan preview failed for {}", request.recipe(), exception);
-            return new Draft(new UUID(0, 0), org.craftablemc.craftable.planner.PlanView.failed(CraftingResultCode.INTERNAL_ERROR),
-                    new org.craftablemc.craftable.planner.PlanView.Choices(List.of(), false));
+            return failedDraft(CraftingResultCode.INTERNAL_ERROR);
         }
     }
 
@@ -162,12 +190,12 @@ public final class CraftingService {
             var snapshot = EnvironmentSnapshotService.fresh(player);
             // 新鲜扫描已消耗的时间不可补回；搜索、真实配方验证与容量共用剩余额度。
             // Discovery time is not refunded; search, real recipe validation and capacity share the remaining allowance.
-            var allowance = budget == null ? planningBudget(remainingNanos, System::nanoTime) : budget;
+            var allowance = budget == null ? planningBudget(remainingNanos, NANO_TIME) : budget;
             if (allowance == null) return Outcome.failed(CraftingResultCode.SEARCH_BUDGET_EXCEEDED);
             Prepared prepared = witness == null ? prepare(player, request, snapshot, allowance)
                     : prepareWitness(player, request, snapshot, witness, allowance);
             boolean incompletePartial = !prepared.result().completeSearch()
-                    && prepared.result().plan().filter(CraftPlan::partial).isPresent();
+                    && prepared.result().plan().isPresent() && prepared.result().plan().get().partial();
             // 完整路线已被充分排除后，只读部分诊断仍可能超时；普通 C 保留已证明的缺料结论，
             // 但不能把未完成的诊断数量当作执行许可，也不能将已证明缺料退化为未知。
             // Read-only preparation may time out after complete exclusion.
@@ -202,18 +230,22 @@ public final class CraftingService {
                     return new Outcome(CraftingResultCode.MISSING_INGREDIENTS, null, plan.missing(), List.of());
                 }
                 if (!confirmed && (prepared.request.policy() == CraftRequest.PartialPolicy.CONFIRM || !plan.safePartial())) {
+                    if (plan.requiresTimedOrder(prepared.rules.timeCompression())) {
+                        var limit = FurnaceJobs.orderLimit(player);
+                        if (limit != null) return Outcome.failed(limit);
+                    }
                     return new Outcome(CraftingResultCode.CONFIRMATION_REQUIRED, plan, plan.missing(), prepared.delivery.drops());
                 }
             }
             if (!validContext(player) || !prepared.rules.equals(CraftableServerConfig.craftingRules())
                     || plan.steps().size() > prepared.rules.maxPlanSteps()
-                    || prepared.recipes.generation() != new CraftingRecipes(player, workbench(player, snapshot)).generation()) {
+                    || !CraftingRecipes.isCurrentGeneration(player.getServer(), prepared.recipes.generation())) {
                 return Outcome.failed(CraftingResultCode.ENVIRONMENT_CHANGED);
             }
             // 在事务变更前拒绝超额，不在扣料中途按时间取消；admission 仍计入完整事务时长。
             // Reject excess work before mutation, never time-cancel midway; admission still charges the whole transaction.
             if (exhausted(allowance, remainingNanos)) return Outcome.failed(CraftingResultCode.SEARCH_BUDGET_EXCEEDED);
-            var code = CraftingTransaction.execute(player, plan, snapshot, prepared.delivery);
+            var code = CraftingTransaction.execute(player, plan, snapshot, prepared.delivery, prepared.rules.timeCompression());
             return new Outcome(code, plan, plan.missing(),
                     code == CraftingResultCode.CREATED || code == CraftingResultCode.PARTIAL_CREATED
                             ? prepared.delivery.drops() : List.of());
@@ -244,7 +276,7 @@ public final class CraftingService {
 
     private static Draft failedDraft(CraftingResultCode code) {
         return new Draft(new UUID(0, 0), org.craftablemc.craftable.planner.PlanView.failed(code),
-                new org.craftablemc.craftable.planner.PlanView.Choices(List.of(), false));
+                new PlanView.Choices(List.of(), false), false);
     }
 
     /**
@@ -261,7 +293,8 @@ public final class CraftingService {
         var rules = CraftableServerConfig.craftingRules();
         var effective = restrictRequest(requested, rules);
         if (effective.batches() > rules.maxBatches()) throw new IllegalArgumentException("Batch limit");
-        var recipes = new CraftingRecipes(player, workbench(player, world), rules.directPreparation().restrict(effective.policy()));
+        var recipes = new CraftingRecipes(player, workbench(player, world), rules.directPreparation().restrict(effective.policy()),
+                world.furnaceMask(), rules.maxFurnaceBatches(), ProcessingStations.unavailableMask(player, world));
         witnessValidations++;
         CraftPlan plan;
         try { plan = CraftWitnessValidator.validate(recipes, effective, witness, browsing.sources(), budget, rules.maxPlanSteps()); }
@@ -315,14 +348,15 @@ public final class CraftingService {
     private static CraftRequest restrictRequest(CraftRequest requested, CraftableServerConfig.CraftingRules rules) {
         return new CraftRequest(requested.recipe(), requested.batches(), requested.partial(),
                 requested.allowDrops() && rules.surplusDelivery() == CraftableServerConfig.SurplusDelivery.DROP_OVERFLOW,
-                requested.policy().restrict(rules.directPreparation().executionPolicy()), requested.selections());
+                requested.policy().restrict(rules.directPreparation().executionPolicy()), requested.selections(), requested.inputs());
     }
 
     static Prepared prepare(ServerPlayer player, CraftRequest requested, EnvironmentSnapshot snapshot,
             SearchBudget budget) {
         var rules = CraftableServerConfig.craftingRules();
         CraftRequest effective = restrictRequest(requested, rules);
-        var recipes = new CraftingRecipes(player, workbench(player, snapshot), rules.directPreparation().restrict(effective.policy()));
+        var recipes = new CraftingRecipes(player, workbench(player, snapshot), rules.directPreparation().restrict(effective.policy()),
+                snapshot.furnaceMask(), rules.maxFurnaceBatches(), ProcessingStations.unavailableMask(player, snapshot));
         if (effective.batches() > rules.maxBatches()) {
             return new Prepared(SearchResult.blocked(CraftingResultCode.SEARCH_BUDGET_EXCEEDED), effective,
                     recipes, rules, MainInventoryInsertion.Delivery.failed(CraftingResultCode.SEARCH_BUDGET_EXCEEDED));
@@ -335,40 +369,61 @@ public final class CraftingService {
         // authorization. This also reports the whole diamond deficit, not just
         // whichever missing ingredient happened to be visited first.
         var diagnostic = new CraftRequest(effective.recipe(), effective.batches(), true, effective.allowDrops(),
-                CraftRequest.PartialPolicy.EXPLICIT_SAFE, effective.selections());
+                CraftRequest.PartialPolicy.EXPLICIT_SAFE, effective.selections(), effective.inputs());
         var mainSlots = MainInventoryInsertion.copyMainInventory(player.getInventory());
         int inventoryMaximum = player.getInventory().getMaxStackSize();
-        var playerEndpoints = snapshot.endpoints().stream().filter(e -> e.kind() == org.craftablemc.craftable.environment.EndpointKind.PLAYER)
-                .map(e -> e.id()).collect(java.util.stream.Collectors.toUnmodifiableSet());
-        var endpointIds = snapshot.endpoints().stream().map(e -> e.id()).collect(java.util.stream.Collectors.toUnmodifiableSet());
-        // 服务端否定证明仅在新鲜扫描匹配全部动态输入（含空余容量和策略）后复用；
-        // 不接受客户端失败声明，只保留一份证明且最长 40 tick。
-        // A server-only negative proof is reusable only after this fresh scan
-        // matches ALL dynamic inputs, including empty capacity and policy.
-        // No client failure assertion enters this store; one proof, 40 ticks.
-        Object identity = List.of(recipes.accessIdentity(), rules, diagnostic.withPartial(false), snapshot.dimension(),
-                snapshot.scanSettings(), sources.stream().map(s -> List.of(s.endpointId(), s.slot(),
-                        CraftPlan.stackKeys(List.of(s.stack())))).toList(),
-                CraftPlan.stackKeys(mainSlots), inventoryMaximum, playerEndpoints, endpointIds);
-        var previous = CraftingSessions.failure(player, identity);
+        var playerEndpoints = new HashSet<String>();
+        var endpointIds = new HashSet<String>();
+        for (var endpoint : snapshot.endpoints()) {
+            endpointIds.add(endpoint.id());
+            if (endpoint.kind() == org.craftablemc.craftable.environment.EndpointKind.PLAYER) playerEndpoints.add(endpoint.id());
+        }
+        var inputs = new SearchInputs(recipes, rules, diagnostic, snapshot.dimension(), snapshot.scanSettings(),
+                sources, mainSlots, inventoryMaximum, playerEndpoints, endpointIds);
+        var previous = CraftingSessions.failure(player, inputs);
         var scope = previous == null ? new CraftSearch.Reachability() : previous.scope();
-        var search = new CraftSearch(recipes, diagnostic, sources, budget, rules.maxPlanSteps(),
-                plan -> MainInventoryInsertion.simulate(mainSlots, inventoryMaximum, plan, playerEndpoints, endpointIds, effective.allowDrops()).failure())
+        var search = new CraftSearch(recipes, diagnostic, sources, budget, rules.maxPlanSteps(), inputs)
                 .withReachability(scope).withFullEvidence(previous == null ? null : previous.evidence());
         SearchResult result = search.run();
         activeFullSearches += search.fullSearches(); activePartialSearches += search.partialSearches();
-        if (previous == null) CraftingSessions.rememberFailure(player, identity, scope, search.fullEvidence());
+        if (previous == null) CraftingSessions.rememberFailure(player, inputs, scope, search.fullEvidence());
+        MainInventoryInsertion.Delivery delivery;
         if (result.plan().isPresent()) {
-            boolean valid = recipes.validate(result.plan().get());
+            var plan = result.plan().get();
+            boolean valid = recipes.validate(plan, effective);
             var code = !budget.alive() ? CraftingResultCode.SEARCH_BUDGET_EXCEEDED
                     : !valid ? CraftingResultCode.UNSUPPORTED_RECIPE : null;
             if (code != null) return new Prepared(SearchResult.blocked(code), effective, recipes, rules,
                     MainInventoryInsertion.Delivery.failed(code), search.fullEvidence() != null);
-        }
-        var delivery = result.plan().map(plan ->
-                MainInventoryInsertion.simulate(player.getInventory(), plan, snapshot, effective.allowDrops()))
-                .orElseGet(() -> MainInventoryInsertion.Delivery.failed(result.code()));
+            // 这里须再读真实背包，不能把搜索时的模拟当成交付许可。
+            // Read the live inventory again. The search simulation cannot authorize delivery.
+            delivery = inputs.deferred(plan) ? new MainInventoryInsertion.Delivery(null, List.of(), List.of())
+                    : MainInventoryInsertion.simulate(player.getInventory(), plan, snapshot, effective.allowDrops());
+        } else delivery = MainInventoryInsertion.Delivery.failed(result.code());
         return new Prepared(result, effective, recipes, rules, delivery, search.fullEvidence() != null);
+    }
+
+    /** 只在这次同步搜索中使用。容量模拟和失败证据共用新鲜扫描的副本，免去首次请求临时链接多个捕获函数。
+     * One synchronous search owns these copies. Share them across capacity checks and negative evidence
+     * without linking multiple capturing lambdas on the first timed request. */
+    record SearchInputs(CraftingRecipes recipes, CraftableServerConfig.CraftingRules rules, CraftRequest request,
+            ResourceKey<Level> dimension, EnvironmentScanSettings scanSettings, List<ResourceLedger.Source> sources,
+            List<ItemStack> mainSlots, int inventoryMaximum, Set<String> playerEndpoints, Set<String> endpointIds)
+            implements Function<CraftPlan, CraftingResultCode> {
+        boolean deferred(CraftPlan plan) { return plan.requiresTimedOrder(rules.timeCompression()); }
+
+        @Override public CraftingResultCode apply(CraftPlan plan) {
+            return deferred(plan) ? null : MainInventoryInsertion.simulate(mainSlots, inventoryMaximum,
+                    plan, playerEndpoints, endpointIds, request.allowDrops()).failure();
+        }
+
+        // 会话仅在比较或保存失败证据时取指纹。必须连同空余容量、规则和权限一起匹配，不跨请求保留本对象。
+        // Only fingerprint for negative evidence. Match capacity, rules and access too. Never retain this object.
+        Object identity() {
+            return List.of(recipes.accessIdentity(), rules, request.withPartial(false), dimension, scanSettings,
+                    sources.stream().map(s -> List.of(s.endpointId(), s.slot(), CraftPlan.stackKeys(List.of(s.stack())))).toList(),
+                    CraftPlan.stackKeys(mainSlots), inventoryMaximum, Set.copyOf(playerEndpoints), Set.copyOf(endpointIds));
+        }
     }
 
     private static List<ResourceLedger.Source> sources(EnvironmentSnapshot snapshot) {
@@ -413,7 +468,7 @@ public final class CraftingService {
     }
 
     public record Draft(UUID token, org.craftablemc.craftable.planner.PlanView view,
-            org.craftablemc.craftable.planner.PlanView.Choices choices) {}
+            PlanView.Choices choices, boolean timedOrder) {}
 
     public record Outcome(CraftingResultCode code, CraftPlan plan, List<CraftPlan.Missing> missing,
             List<net.minecraft.world.item.ItemStack> drops) {

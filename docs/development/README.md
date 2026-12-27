@@ -1,12 +1,11 @@
 # 开发资料索引
 
->特别声明：本系列文档主要是 [@lewe189](https://github.com/lewe189) 记录开发过程中的开发记录，可能存在记录不全或记录懒散或语言晦涩难懂(可能省略了某些东西导致其他人不太看得明白)或记录不规范或使用一些口头语等问题，同时方便起见只提供中文，还请多多包涵。另外，代码和注释里也一样。
+> 这里主要是 [@lewe189](https://github.com/lewe189) 在开发过程中留下的记录。有些地方写得比较随意，也可能省略了一些当时觉得理所当然的东西，还请多多包涵。为了方便维护，目前只提供中文。
 
 [文档导航](../README.md) · [模组介绍](../../README.md) · [中文介绍](../../README.zh-CN.md)
 
 本目录收纳设计依据、实施计划、验收证据、实现维护参考和架构决策。
-文件名中的阶段或编号用于追溯，不能单凭名称判断其中约束是否仍有效。
-
+文件名中的阶段或编号用于追溯。历史计划和验收记录里的阶段编号按当时语境阅读，后续排期以[实施路线图](01-roadmap.md)为准。
 
 长期公开指南另行维护：
 [中文用户指南](../user-guide.zh-CN.md) / [English User Guide](../user-guide.en.md)，
@@ -35,14 +34,17 @@
 | [05 测试与风险](05-testing-and-risks.md) | 测试策略、风险分类和后续规模观测；实际入口仍在 tests/。 |
 | [14 M4 实施说明](14-m4-implementation.md) | 有界递归、数量/部分意图、唯一事务、共享知识、客户端浏览和完整见证；按最终职责阅读，旧参数不替代 Pre-M5。 |
 
-## 当前计划与阶段收尾
+## 当前计划
+
+M5 已完成。原版工作站已接入物品链，可以逐步换做法、指定燃料，也可以在不同工位同时加工。实际游玩和自动回归见 [M5 验收记录](20-m5-acceptance.md#closure)，以后改到相关功能时可以按[游玩清单](20-m5-acceptance.md#scenarios)复测。
+
+第一阶段覆盖 M0–M8。[M6 统一生产模型与智能规划](01-roadmap.md#m6)和 [M7 统一接入规范与原版扩展](01-roadmap.md#m7) 可并行推进。M7 负责公开存储、工作站与世界交互、配方三套 API。[M8](01-roadmap.md#m8) 统一配方书体验，完成第一阶段验收后进入首次 Beta 发布准备。第二阶段从 [M9 安全撤销与历史](01-roadmap.md#m9) 开始，[M10](01-roadmap.md#m10) 面向具体第三方模组做兼容与体验扩展。
 
 | 资料 | 当前用途 |
 | --- | --- |
 | [01 实施路线图](01-roadmap.md) | 当前实施顺序、已完成阶段和后续范围。 |
+| [21 配方与生产规划模型](21-production-planning-model.md) | M6 与 M7 共用的模型草案、三套 API 的职责、反例与验证方法。模型能表达的情况仍需逐项验证游戏行为。 |
 | [17 代码质量审计](17-production-behavior-audit.md) | Pre-M5 收尾时的行为链审计、等价清理、独立缺陷和针对性验证。 |
-
-Pre-M5 于 2026-10-28 结束。M5 尚未开始，M6 的配方书改进和 R1 的资源端点仍处于设计阶段。
 
 ## 历史阶段实施与验收
 
@@ -56,6 +58,7 @@ Pre-M5 于 2026-10-28 结束。M5 尚未开始，M6 的配方书改进和 R1 的
 | M3 原版配方书与菜单 | [12 实施计划](12-m3-implementation-plan.md) | [13 验收报告](13-m3-acceptance.md) |
 | M4 有界规划与整链事务 | [14 实施说明](14-m4-implementation.md) | [15 验收记录](15-m4-acceptance.md) |
 | Pre-M5 设置与体验调整 | [16 实施说明](16-pre-m5-transition.md) | [18 验收记录](18-pre-m5-acceptance.md) |
+| M5 原版工作站与静态配方预热 | [19 实施说明](19-m5-implementation-plan.md) | [20 验收记录](20-m5-acceptance.md) · [游玩清单](20-m5-acceptance.md#scenarios) |
 
 ## 架构决策记录（ADR）
 
@@ -71,6 +74,10 @@ ADR 解释决策背景、备选方案与安全边界。是否被替代，应看�
 | [ADR-0006](adr/0006-m4-bounded-planning-and-chain-transaction.md) | 有界规划和整链守恒事务。 |
 | [ADR-0007](adr/0007-shared-recipe-knowledge.md) | 共享静态配方知识与有界持久化。 |
 | [ADR-0008](adr/0008-snapshot-scoped-client-planning.md) | 授权快照作用域与同核客户端规划。 |
+| [ADR-0009](adr/0009-recipe-route-selection-in-plan-details.md) | 在配方链详情中选择做法。 |
+| [ADR-0010](adr/0010-static-recipe-warmup-lifecycle.md) | 静态配方知识的构建时机与失效。 |
+| [ADR-0011](adr/0011-plan-graph-presentation-and-interaction.md) | 配方链的展示模型与分层布局。 |
+| [ADR-0012](adr/0012-timed-processing-and-station-reservations.md) | 计时加工的整单托管与工作站占用。 |
 
 ## 测试与维护入口
 

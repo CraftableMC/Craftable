@@ -24,7 +24,8 @@ public record EnvironmentSnapshot(
         long capturedGameTime,
         long generation,
         List<ContainerEndpoint> endpoints,
-        List<WorkstationEndpoint> workstations) {
+        List<WorkstationEndpoint> workstations,
+        int inactiveStations) {
 
     public EnvironmentSnapshot {
         Objects.requireNonNull(dimension, "dimension");
@@ -33,6 +34,11 @@ public record EnvironmentSnapshot(
         origin = origin.immutable();
         endpoints = List.copyOf(endpoints);
         workstations = List.copyOf(workstations);
+        // 同类有可用端点时，以可用为准。展示位不进入规划能力或执行端点。
+        // An available peer wins. Display-only flags never enter planning capabilities or execution endpoints.
+        if ((inactiveStations & ~WorkstationCapability.TIMED_MASK) != 0)
+            throw new IllegalArgumentException("Invalid inactive station mask");
+        for (var station : workstations) inactiveStations &= ~station.capability().bit();
         requireUniqueIds(endpoints.stream().map(ContainerEndpoint::id).toList(), "resource endpoint");
         requireUniqueIds(workstations.stream().map(WorkstationEndpoint::id).toList(), "workstation endpoint");
     }
@@ -43,6 +49,14 @@ public record EnvironmentSnapshot(
 
     public boolean supports(WorkstationCapability capability) {
         return workstations.stream().anyMatch(endpoint -> endpoint.capability() == capability);
+    }
+
+    /** 当前可用的加工工作站能力，不含合成格位，也不代表配方已获执行授权。
+     * Available processing capabilities. They exclude crafting grids and grant no execution authority. */
+    public int furnaceMask() {
+        int mask = 0;
+        for (var endpoint : workstations) mask |= endpoint.capability().bit();
+        return mask & WorkstationCapability.PROCESSING_MASK;
     }
 
     private static void requireUniqueIds(List<String> ids, String label) {

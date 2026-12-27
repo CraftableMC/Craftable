@@ -8,6 +8,7 @@ import net.neoforged.neoforge.network.connection.ConnectionType;
 import org.craftablemc.craftable.planner.CraftPlan;
 import org.craftablemc.craftable.planner.CraftRequest;
 import org.craftablemc.craftable.planner.PlanView;
+import org.craftablemc.craftable.planner.SearchBudget;
 
 /**
  * 详情、意图与浏览快照共用的显式有界编码；不提供任意对象图或资源端点解码。
@@ -71,7 +72,7 @@ public final class CraftingWire {
         int length = count(outer, MAX_DETAIL_BYTES);
         var body = new RegistryFriendlyByteBuf(outer.readSlice(length), outer.registryAccess(), ConnectionType.OTHER);
         var session = body.readUUID(); long recipes = body.readVarLong(), resources = body.readVarLong();
-        int size = count(body, org.craftablemc.craftable.planner.SearchBudget.HARD_MAX_STEPS);
+        int size = count(body, SearchBudget.HARD_MAX_STEPS);
         var steps = new ArrayList<CraftPlan.WitnessStep>(size);
         for (int i = 0; i < size; i++) {
             var recipe = net.minecraft.resources.ResourceLocation.parse(body.readUtf(512));
@@ -245,6 +246,7 @@ public final class CraftingWire {
             buffer.writeVarLong(value.recipes());
             buffer.writeVarLong(value.resources());
             buffer.writeBoolean(value.workbench());
+            buffer.writeVarInt(value.furnaceMask());
             buffer.writeBoolean(value.limitedCrafting());
             buffer.writeVarInt(value.unlocked().size());
             for (var recipe : value.unlocked().stream().sorted(java.util.Comparator.comparing(Object::toString)).toList())
@@ -253,6 +255,8 @@ public final class CraftingWire {
             buffer.writeVarInt(value.maxBatches());
             buffer.writeVarInt(value.maxPlanSteps());
             SettingsPayloads.writeDirectPreparation(buffer, value.directPreparation());
+            buffer.writeBoolean(value.timeCompression());
+            buffer.writeVarInt(value.maxFurnaceBatches());
             buffer.writeVarInt(value.inventoryMaximum());
             for (var stack : value.inventory()) ItemStack.OPTIONAL_STREAM_CODEC.encode(buffer, stack);
             buffer.writeVarInt(value.inputs().size());
@@ -291,10 +295,10 @@ public final class CraftingWire {
         private final List<org.craftablemc.craftable.environment.BrowsingSnapshot.Input> inputs = new ArrayList<>();
         private java.util.UUID session;
         private long recipes, resources;
-        private boolean workbench, limited, drops, closed;
+        private boolean workbench, limited, drops, timeCompression, closed;
         private org.craftablemc.craftable.config.DirectPreparationPolicy directPreparation;
         private Phase phase = Phase.HEADER;
-        private int unlockCount, sourceCount, batches, steps, maximum;
+        private int unlockCount, sourceCount, batches, steps, maximum, furnaceMask, furnaceBatches;
         private org.craftablemc.craftable.environment.BrowsingSnapshot result;
 
         public SnapshotDecoder(byte[] data, net.minecraft.core.RegistryAccess registries) {
@@ -313,7 +317,9 @@ public final class CraftingWire {
                         case HEADER -> {
                             session = buffer.readUUID(); recipes = buffer.readVarLong(); resources = buffer.readVarLong();
                             if (recipes < 0 || resources < 0) throw new IllegalArgumentException("Negative snapshot version");
-                            workbench = buffer.readBoolean(); limited = buffer.readBoolean();
+                            workbench = buffer.readBoolean(); furnaceMask = buffer.readVarInt(); limited = buffer.readBoolean();
+                            if ((furnaceMask & ~org.craftablemc.craftable.workstation.WorkstationCapability.PROCESSING_MASK) != 0)
+                                throw new IllegalArgumentException("Invalid snapshot furnace capabilities");
                             unlockCount = count(buffer, org.craftablemc.craftable.environment.BrowsingSnapshot.MAX_UNLOCKED);
                             phase = Phase.UNLOCKED_RECIPES;
                         }
@@ -328,6 +334,8 @@ public final class CraftingWire {
                             batches = count(buffer, CraftRequest.MAX_BATCHES);
                             steps = org.craftablemc.craftable.planner.SearchBudget.requireStepLimit(buffer.readVarInt());
                             directPreparation = SettingsPayloads.readDirectPreparation(buffer);
+                            timeCompression = buffer.readBoolean();
+                            furnaceBatches = count(buffer, org.craftablemc.craftable.config.CraftableServerConfig.MAX_MAX_FURNACE_BATCHES);
                             maximum = count(buffer, 99); phase = Phase.INVENTORY;
                         }
                         case INVENTORY -> {
@@ -342,7 +350,8 @@ public final class CraftingWire {
                                 // Publish only after complete parsing with no trailing bytes; intermediate collections never become usable browsing snapshots.
                                 if (buffer.isReadable()) throw new IllegalArgumentException("Trailing snapshot bytes");
                                 result = new org.craftablemc.craftable.environment.BrowsingSnapshot(session, recipes, resources,
-                                        workbench, limited, unlocked, drops, batches, steps, directPreparation, maximum, inventory, inputs);
+                                        workbench, limited, unlocked, drops, batches, steps, directPreparation, maximum, inventory, inputs,
+                                        furnaceMask, timeCompression, furnaceBatches);
                                 close(); return true;
                             }
                         }
@@ -408,6 +417,14 @@ public final class CraftingWire {
         buffer.writeEnum(request.policy());
         buffer.writeVarInt(request.selections().size());
         request.selections().forEach((path, recipe) -> { buffer.writeUtf(path, 32); buffer.writeUtf(recipe.toString(), 512); });
+        buffer.writeVarInt(request.inputs().size());
+        request.inputs().forEach((key, item) -> {
+            buffer.writeUtf(key.path(), 32);
+            buffer.writeUtf(key.owner().toString(), 512);
+            buffer.writeEnum(key.role());
+            buffer.writeVarInt(key.slot());
+            buffer.writeUtf(item.toString(), 512);
+        });
     }
 
     static CraftRequest request(RegistryFriendlyByteBuf buffer) {
@@ -421,7 +438,16 @@ public final class CraftingWire {
             if (selections.put(buffer.readUtf(32), net.minecraft.resources.ResourceLocation.parse(buffer.readUtf(512))) != null)
                 throw new IllegalArgumentException("Duplicate selection");
         }
-        return new CraftRequest(recipe, batches, partial, drops, policy, selections);
+        int size = count(buffer, CraftRequest.MAX_INPUTS);
+        var inputs = new java.util.HashMap<CraftRequest.InputKey, net.minecraft.resources.ResourceLocation>();
+        for (int i = 0; i < size; i++) {
+            var path = buffer.readUtf(32);
+            var owner = net.minecraft.resources.ResourceLocation.parse(buffer.readUtf(512));
+            var key = new CraftRequest.InputKey(path, owner, buffer.readEnum(CraftRequest.Role.class), buffer.readVarInt());
+            if (inputs.put(key, net.minecraft.resources.ResourceLocation.parse(buffer.readUtf(512))) != null)
+                throw new IllegalArgumentException("Duplicate input selector");
+        }
+        return new CraftRequest(recipe, batches, partial, drops, policy, selections, inputs);
     }
 
     static void view(RegistryFriendlyByteBuf buffer, PlanView view) {
@@ -439,6 +465,19 @@ public final class CraftingWire {
             buffer.writeBoolean(node.explanation());
             buffer.writeBoolean(node.alternatives());
             buffer.writeUtf(node.reference(), 32);
+            buffer.writeVarInt(node.toProduce());
+            if (node.toProduce() > 0 && node.reference().isEmpty()) {
+                // 引用已校验需求的物品和组件，整批只额外发送索引和预计数量。
+                // Reuse the validated demand's item and components. Only the index and batch count travel again.
+                var estimated = node.estimated();
+                buffer.writeVarInt(node.demandIndex(estimated));
+                buffer.writeVarInt(estimated.getCount());
+            }
+            buffer.writeBoolean(node.fuel() != null);
+            if (node.fuel() != null) {
+                stacks(buffer, node.fuel().stock());
+                ItemStack.OPTIONAL_STREAM_CODEC.encode(buffer, node.fuel().shortage());
+            }
         }
         buffer.writeVarInt(view.operations().size());
         for (var step : view.operations()) {
@@ -469,9 +508,19 @@ public final class CraftingWire {
             int recipes = count(buffer, 16);
             var ids = new ArrayList<net.minecraft.resources.ResourceLocation>(recipes);
             for (int j = 0; j < recipes; j++) ids.add(buffer.readResourceLocation());
-            nodes.add(new PlanView.Node(path, needs, made, ids, buffer.readBoolean(), buffer.readBoolean(), buffer.readUtf(32)));
+            boolean explanation = buffer.readBoolean(), alternatives = buffer.readBoolean();
+            String reference = buffer.readUtf(32);
+            int toProduce = count(buffer, SearchBudget.HARD_MAX_STEPS);
+            var estimated = ItemStack.EMPTY;
+            if (toProduce > 0 && reference.isEmpty()) {
+                int index = count(buffer, needs.size() - 1);
+                estimated = needs.get(index).copyWithCount(count(buffer, PlanView.MAX_ESTIMATED_OUTPUT));
+            }
+            var fuel = buffer.readBoolean() ? new PlanView.FuelPreview(stacks(buffer),
+                    ItemStack.OPTIONAL_STREAM_CODEC.decode(buffer)) : null;
+            nodes.add(new PlanView.Node(path, needs, made, ids, explanation, alternatives, reference, estimated, toProduce, fuel));
         }
-        size = count(buffer, org.craftablemc.craftable.planner.SearchBudget.HARD_MAX_STEPS);
+        size = count(buffer, SearchBudget.HARD_MAX_STEPS);
         var operations = new ArrayList<PlanView.Operation>(size);
         for (int i = 0; i < size; i++) {
             var recipe = buffer.readResourceLocation();

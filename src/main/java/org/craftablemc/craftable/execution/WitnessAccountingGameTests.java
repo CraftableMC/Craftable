@@ -2,6 +2,8 @@ package org.craftablemc.craftable.execution;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
+import java.util.function.Supplier;
 import net.minecraft.core.NonNullList;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.gametest.framework.GameTest;
@@ -49,7 +51,7 @@ public final class WitnessAccountingGameTests {
             route.add("q", "0.0", new Item[]{Items.COBBLESTONE}, -1);
             route.add("root", "0", new Item[]{Items.STICK}, 1);
             route.add("root", "0", new Item[]{Items.STICK}, 2);
-            rejected(() -> route.validate("root", 2), "later same-path recipe concealed repeated ancestor");
+            rejected(route.replay("root", 2)::get, "later same-path recipe concealed repeated ancestor");
 
             var inverse = environment.route(List.of(recipe("root", Items.DIAMOND, 1, Items.STICK),
                     recipe("p", Items.STICK, 2, Items.COBBLESTONE), recipe("q", Items.STICK, 1, Items.OAK_LOG),
@@ -61,7 +63,7 @@ public final class WitnessAccountingGameTests {
             inverse.add("root", "0", new Item[]{Items.STICK}, 1);
             inverse.add("root", "0", new Item[]{Items.STICK}, 1);
             inverse.add("root", "0", new Item[]{Items.STICK}, 2);
-            rejected(() -> inverse.validate("root", 3), "later same-path recipe concealed direct inverse");
+            rejected(inverse.replay("root", 3)::get, "later same-path recipe concealed direct inverse");
             helper.assertValueEqual(environment.player.getInventory().countItem(Items.STICK), 2,
                     "rejected untrusted routes changed actual stock");
         }
@@ -77,13 +79,13 @@ public final class WitnessAccountingGameTests {
             extra.add("producer", "0.0", new Item[]{Items.COBBLESTONE}, -1);
             extra.add("root", "0", new Item[]{Items.STICK}, 0);
             extra.add("root", "0", new Item[]{Items.STICK}, 1);
-            rejected(() -> extra.validate("root", 2), "whole removable intermediate batch was accepted");
+            rejected(extra.replay("root", 2)::get, "whole removable intermediate batch was accepted");
 
             var roots = environment.route(List.of(recipe("root", Items.STICK, 2, Items.STICK),
                     recipe("producer", Items.STICK, 4, Items.COBBLESTONE)), new ItemStack(Items.COBBLESTONE));
             roots.add("producer", "0.0", new Item[]{Items.COBBLESTONE}, -1);
             for (int i = 0; i < 3; i++) roots.add("root", "0", new Item[]{Items.STICK}, 0);
-            var plan = roots.validate("root", 3);
+            var plan = roots.replay("root", 3).get();
             helper.assertValueEqual(PlanningTestSupport.count(plan.primary(), Items.STICK), 6,
                     "root output incorrectly participated in intermediate spare grouping");
             helper.assertValueEqual(PlanningTestSupport.count(plan.surplus(), Items.STICK), 1, "batch rounding changed");
@@ -92,7 +94,7 @@ public final class WitnessAccountingGameTests {
                     recipe("producer", Items.STICK, 2, Items.MILK_BUCKET)), new ItemStack(Items.MILK_BUCKET));
             returned.add("producer", "0.0", new Item[]{Items.MILK_BUCKET}, -1);
             returned.add("root", "0", new Item[]{Items.STICK, Items.BUCKET}, 0, 0);
-            plan = returned.validate("root", 1);
+            plan = returned.replay("root", 1).get();
             helper.assertValueEqual(PlanningTestSupport.count(plan.primary(), Items.DIAMOND), 1, "returned bucket lost provenance");
             helper.assertValueEqual(PlanningTestSupport.count(plan.surplus(), Items.STICK), 1, "remainder inflated used main outputs");
             helper.assertValueEqual(PlanningTestSupport.count(plan.surplus(), Items.BUCKET), 0, "used returned bucket was duplicated");
@@ -165,12 +167,25 @@ public final class WitnessAccountingGameTests {
             if (assembled == null) throw new AssertionError("ordinary fixture recipe did not assemble");
             steps.add(new CraftPlan.Step(assembled.recipe(), path, 2, grid, assembled.output(), assembled.remainders(), originList));
         }
-        CraftPlan validate(String root, int batches) {
+        Supplier<CraftPlan> replay(String root, int batches) {
             var snapshot = CraftingSessions.refreshBrowsing(player);
-            var fabricated = new CraftPlan(id(root), batches, batches, steps, List.of(),
-                    steps.stream().filter(step -> step.path().equals("0")).map(CraftPlan.Step::output).toList(), List.of(), List.of(), false);
-            var witness = CraftPlan.Witness.from(fabricated, snapshot);
-            return CraftWitnessValidator.validate(recipes, CraftRequest.one(id(root)).withBatches(batches), witness, snapshot.sources(), logical(), snapshot.maxPlanSteps());
+            // 构造可从网络收到的原始见证。客户端导出器拒绝的路线仍必须由服务端独立拒绝。
+            // Construct a wire witness directly. The server must reject bad routes even when the client exporter already rejects them.
+            var claimed = new ArrayList<CraftPlan.WitnessStep>();
+            for (var step : steps) {
+                var inputs = step.inputs();
+                var references = new ArrayList<UUID>();
+                for (int slot = 0; slot < inputs.size(); slot++) {
+                    var input = inputs.get(slot);
+                    references.add(input.isEmpty() || step.inputOrigins().get(slot) >= 0 ? new UUID(0, 0)
+                            : snapshot.inputs().stream().filter(source -> ItemStack.isSameItemSameComponents(source.stack(), input))
+                                    .findFirst().orElseThrow().reference());
+                }
+                claimed.add(new CraftPlan.WitnessStep(step.recipe().id(), step.path(), inputs, step.inputOrigins(), references));
+            }
+            var witness = new CraftPlan.Witness(snapshot.session(), snapshot.recipes(), snapshot.resources(), claimed);
+            var request = CraftRequest.one(id(root)).withBatches(batches);
+            return () -> CraftWitnessValidator.validate(recipes, request, witness, snapshot.sources(), logical(), snapshot.maxPlanSteps());
         }
     }
 

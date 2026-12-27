@@ -1,5 +1,7 @@
 package org.craftablemc.craftable.client.recipebook;
 
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.resources.ResourceLocation;
 import org.craftablemc.craftable.api.CraftingStatus;
 
 /**
@@ -15,6 +17,8 @@ public enum RecipeButtonVisualState {
     BLOCKED(1F, 0.35F, 0.35F),
     OTHER_VARIANT_CRAFTABLE(1F, 0.7F, 0.75F);
 
+    private static final ResourceLocation SINGLE = ResourceLocation.withDefaultNamespace("recipe_book/slot_craftable");
+    private static final ResourceLocation MANY = ResourceLocation.withDefaultNamespace("recipe_book/slot_many_craftable");
     private final float red, green, blue;
 
     RecipeButtonVisualState(float red, float green, float blue) {
@@ -26,6 +30,15 @@ public enum RecipeButtonVisualState {
     public float red() { return red; }
     public float green() { return green; }
     public float blue() { return blue; }
+
+    public void drawButton(GuiGraphics g, boolean many, int x, int y, int width, int height) {
+        g.setColor(red, green, blue, 1F);
+        try {
+            g.blitSprite(many ? MANY : SINGLE, x, y, width, height);
+        } finally {
+            g.setColor(1F, 1F, 1F, 1F);
+        }
+    }
 
     /** 未知不能借另一材质的成功变成当前否定；当前可部分准备仍优先显示黄色。
      * Unknown cannot borrow an alternative's success to become a negative verdict; current partial preparation retains yellow. */

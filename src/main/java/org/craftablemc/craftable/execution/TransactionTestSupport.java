@@ -21,6 +21,6 @@ final class TransactionTestSupport {
 
     static EnvironmentSnapshot snapshot(ServerPlayer player, ContainerEndpoint... endpoints) {
         return new EnvironmentSnapshot(player.level().dimension(), player.blockPosition(),
-                new EnvironmentScanSettings(4, 2, 0, true), player.level().getGameTime(), 1, List.of(endpoints), List.of());
+                new EnvironmentScanSettings(4, 2, 0, true), player.level().getGameTime(), 1, List.of(endpoints), List.of(), 0);
     }
 }

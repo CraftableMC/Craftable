@@ -5,7 +5,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import org.craftablemc.craftable.planner.CraftPlan;
 import org.craftablemc.craftable.planner.CraftRequest;
@@ -28,7 +27,9 @@ final class CraftWitnessValidator {
         // The codec ceiling protects representation only; honor the current world's smaller limit before allocating replay state.
         SearchBudget.requireStepLimit(maxPlanSteps);
         require(witness.steps().size() <= maxPlanSteps);
-        require(!request.partial());
+        // 现货可跳过炉步骤，合成格见证仍不能证明指定的燃料路径有效。此类请求须由服务端规划。
+        // Even if stock skips cooking, a grid witness cannot attest to the fuel path. Such requests require server planning.
+        require(!request.partial() && request.inputs().isEmpty());
         var ledger = new ResourceLedger(sources);
         var supported = recipes.planningInput().restrict(request.policy());
         var steps = new ArrayList<CraftPlan.Step>();
@@ -51,7 +52,8 @@ final class CraftWitnessValidator {
                 require(request.selections().get(claimed.path()).equals(claimed.recipe()));
             }
             var grid = claimed.inputs();
-            require(grid.size() == entry.gridSize() * entry.gridSize());
+            // 炉类热量与燃料由服务端规划。 / Furnace heat and fuel are planned on the server.
+            require(entry.furnace() == null && grid.size() == entry.gridSize() * entry.gridSize());
             boolean[] occupied = new boolean[grid.size()];
             for (var requirement : entry.requirements()) {
                 occupied[requirement.slot()] = true;
@@ -138,37 +140,10 @@ final class CraftWitnessValidator {
      * Final batch-surplus accounting, never a substitute for source/recipe/provenance/ancestor validation above.
      */
     private static void validateIntermediateOutputs(List<CraftPlan.Step> steps, int[] usedOutputs, SearchBudget budget) {
-        var groupsByItem = new HashMap<Item, List<OutputGroup>>();
-        for (int i = 0; i < steps.size(); i++) {
-            var step = steps.get(i);
-            require(budget.alive());
-            if (step.path().equals("0")) continue;
-            var output = step.output();
-            var groups = groupsByItem.get(output.getItem());
-            if (groups == null) {
-                groups = new ArrayList<>();
-                groupsByItem.put(output.getItem(), groups);
-            }
-            OutputGroup group = null;
-            for (var candidate : groups) {
-                require(budget.alive());
-                if (ItemStack.isSameItemSameComponents(candidate.output, output)) { group = candidate; break; }
-            }
-            if (group == null) { group = new OutputGroup(output); groups.add(group); }
-            group.spare = Math.addExact(group.spare, output.getCount() - usedOutputs[i]);
-            group.minimum = Math.min(group.minimum, output.getCount());
-        }
-        for (var groups : groupsByItem.values()) for (var group : groups)
-            require(group.spare < group.minimum && budget.alive());
+        require(CraftPlan.Witness.intermediateOutputsFit(steps, usedOutputs, budget::alive));
     }
 
     private static void require(boolean valid) {
         if (!valid) throw new IllegalArgumentException("Invalid or expired crafting witness");
-    }
-
-    private static final class OutputGroup {
-        final ItemStack output;
-        int spare, minimum = Integer.MAX_VALUE;
-        OutputGroup(ItemStack output) { this.output = output; }
     }
 }

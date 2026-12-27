@@ -127,7 +127,7 @@ public final class CraftSearch {
          * producer semantics disable this shortcut for the whole catalog. The
          * caller must bind this closure to one immutable resource identity. */
         public FullEvidence excludes(org.craftablemc.craftable.recipe.PlanningInput recipes, CraftRequest request) {
-            if (value == null || !recipes.fullySupported() || !request.selections().isEmpty()) return null;
+            if (value == null || !recipes.fullySupported() || !request.selections().isEmpty() || !request.inputs().isEmpty()) return null;
             var entry = recipes.find(request.recipe());
             if (recipes.unavailable(entry) != null) return null;
             for (var demand : entry.requirements()) {
@@ -211,6 +211,8 @@ public final class CraftSearch {
             if (!charged.alive()) return finish(limited());
             if (!stepBoundChecked && phase == Phase.EXISTING) {
                 stepBoundChecked = true;
+                if (!request.inputs().isEmpty() && !recipes.validInputs(request))
+                    return finish(SearchResult.blocked(CraftingResultCode.UNSUPPORTED_RECIPE));
                 if (exceedsStepLimit()) {
                     // 这是表示容量上限，不是材料不足结论，也不授权执行未完成的准备。
                     // This is a representation bound, not a material denial
@@ -328,14 +330,18 @@ public final class CraftSearch {
             State state = next.materialize();
             if (state.tasks.isEmpty()) {
                 if (state.rejected != null) { remember(state); continue; }
-                if (state.steps.isEmpty() || state.ledger.delivery(true).isEmpty()) {
+                var primary = state.ledger.delivery(true);
+                if (state.steps.isEmpty() || primary.isEmpty()) {
                     remember(state);
                     continue;
                 }
+                boolean safe = true;
+                for (var step : state.steps) {
+                    if (!recipes.allowDirectPreparation(recipes.find(step.recipe().id()))) { safe = false; break; }
+                }
                 var plan = new CraftPlan(request.recipe(), request.batches(), state.completed,
-                        state.steps, state.ledger.extractions(), state.ledger.delivery(true),
-                        state.ledger.delivery(false), mergeMissing(state.missing),
-                        state.steps.stream().allMatch(s -> recipes.allowDirectPreparation(recipes.find(s.recipe().id()))));
+                        state.steps, state.ledger.extractions(), primary,
+                        state.ledger.delivery(false), mergeMissing(state.missing), safe);
                 // 对现有物品重新装箱不算新合成；此精确核算须与见证重放共用。
                 // A reboxed existing item is not a newly craftable result.
                 // Keep this exact accounting check shared with witness replay.
@@ -365,16 +371,20 @@ public final class CraftSearch {
                 // ingredient assignments. Mixed wood batch permutations must
                 // not replay the same exhausted inventory exponentially.
                 // Partial preparation keeps its stricter history-sensitive key.
-                if (!partialMode && state.grids.isEmpty() && state.active.isEmpty()) {
+                // 第一批尚无不同路线可以汇合，给空前缀建键只会复制整份库存。
+                // No routes can converge before the first batch. Skip fingerprinting the untouched inventory.
+                if (!partialMode && state.completed > 0 && state.grids.isEmpty() && state.active.isEmpty()) {
                     if (!rememberIdentity(completedPrefixes,
-                            () -> List.of(state.completed, state.steps.size(), state.ledger.batchBoundaryIdentity()),
+                            () -> List.of(state.completed, state.steps.size(), state.ledger.batchBoundaryIdentity(), state.heatIdentity()),
                             state.ledger.identityBytes(), state)) continue;
                 }
                 expandRecipe(state, r.recipe, "0", 0, null);
                 push(state);
             } else if (task instanceof Finish finish) {
-                Grid grid = state.grids.remove(finish.grid);
-                state.active.remove(finish.recipe.id());
+                Grid grid = state.grids.get(finish.grid);
+                if (!grid.missing && finish.recipe.furnace() != null && !fuelReady(state, grid, finish)) continue;
+                state.grids.remove(finish.grid);
+                if (grid.ownsActive) state.active.remove(finish.recipe.id());
                 if (grid.missing) {
                     if (!partialMode) continue;
                     if (grid.parent != null && state.steps.size() == grid.startSteps
@@ -396,16 +406,11 @@ public final class CraftSearch {
                     state.results.put(finish.grid, -1);
                 } else {
                     if (state.steps.size() >= maxPlanSteps) { budget.truncate(); continue; }
-                    CraftPlan.Step step = recipes.assemble(finish.recipe, finish.path, grid.items());
+                    // 组装时一次冻结物品和来源。共享批次或返还物不能事后按物品 ID 重建去向。
+                    // Freeze inputs with their actual origins once. Item IDs cannot reconstruct shared lots or returns.
+                    CraftPlan.Step step = grid.assemble(recipes, finish.path, state.ledger);
                     if (step == null) { failure = CraftingResultCode.UNSUPPORTED_RECIPE; continue; }
                     if (!budget.alive()) break;
-                    // 趁真实批次引用仍在时记录；事后按物品 ID 重建会错归共享余量、混合批次或已消耗返还物。
-                    // Capture the actual lot references while they still exist.
-                    // Reconstructing by item ID later would misattribute shared
-                    // surplus, mixed batches or a consumed crafting remainder.
-                    step = new CraftPlan.Step(step.recipe(), step.path(), step.gridSize(), step.inputs(),
-                            step.output(), step.remainders(), java.util.Arrays.stream(grid.taken)
-                                    .map(state.ledger::origin).toList());
                     int origin = state.steps.size();
                     state.steps.add(step);
                     int lot = state.ledger.produce(step.output(), finish.root, false, finish.path, origin);
@@ -435,21 +440,34 @@ public final class CraftSearch {
                 // A chosen birch-plank producer also selects birch planks as
                 // this OR-ingredient's item. Otherwise another branch's oak
                 // surplus could silently bypass the user's explicit choice.
-                Need need = selected == null ? originalNeed : new Need(Ingredient.of(selected.output()),
+                Need need = selected == null || originalNeed.ingredient.isCustom() ? originalNeed : new Need(Ingredient.of(selected.output()),
                         originalNeed.grid, originalNeed.slot, originalNeed.path, originalNeed.depth, originalNeed.producersOnly);
                 var existing = need.producersOnly ? List.<ResourceLedger.Taken>of() : state.ledger.choices(need.ingredient);
+                var parentGrid = state.grids.get(need.grid);
+                var parent = parentGrid.recipe;
+                boolean canProduce = !parentGrid.stockOnly && !recipes.requiresExistingProcessingInput(parent);
+                var copy = canProduce && !partialMode && existing.size() == 1
+                        ? preferredSeededProducer(state, need, existing.getFirst(), pinnedId) : null;
+                // 现货阶段仅有一个绑定、也不需要保种时，没有待比较的分支。仍逐槽入队并计费。
+                // A sole stock binding with no seed to preserve has no alternatives. Still charge each slot separately.
+                if (existingOnly && copy == null && existing.size() == 1) {
+                    bind(state, need, existing.getFirst());
+                    push(state);
+                    continue;
+                }
                 // 保留具体首选续算；备用分支从未改动前像复制，无法保留额外备用也不能丢弃首条路线。
                 // Keep the concrete preferred continuation in place. Backups
                 // must be copied from the untouched preimage, but inability to
                 // retain another backup must never discard this first route.
-                Consumer<State> preferred = null;
+                Consumer<State> preferred = copy == null ? null : s -> expandRecipe(s, copy, need.path, need.depth, need, true);
                 List<Consumer<State>> branches = new ArrayList<>();
                 for (var taken : existing) {
                     if (preferred == null) { preferred = s -> bind(s, need, taken); continue; }
                     if (!canFork(state, branches.size())) break;
                     branches.add(s -> bind(s, need, taken));
                 }
-                boolean deferProducers = !existingOnly && !partialMode && !existing.isEmpty();
+                boolean allowProducers = !existingOnly && canProduce;
+                boolean deferProducers = allowProducers && !partialMode && !existing.isEmpty();
                 if (deferProducers && (!recipes.producing(need.ingredient).isEmpty() || recipes.hasUnsupportedProducer(need.ingredient))
                         && canFork(state, branches.size()))
                     branches.add(s -> s.tasks.addFirst(new Need(need.ingredient, need.grid, need.slot, need.path, need.depth, true)));
@@ -457,8 +475,8 @@ public final class CraftSearch {
                 // Ranking every producer of every already-bound surplus slot
                 // is wasteful. The fallback owns the same preimage and ranks
                 // them only if existing stock really fails downstream.
-                List<Entry> candidates = existingOnly || deferProducers ? new ArrayList<>() : new ArrayList<>(recipes.producing(need.ingredient));
-                if (!existingOnly && !deferProducers && recipes.hasUnsupportedProducer(need.ingredient)) {
+                List<Entry> candidates = new ArrayList<>();
+                if (allowProducers && !deferProducers && recipes.hasUnsupportedProducer(need.ingredient)) {
                     // 省略未知谓词不得证明不可能并授权部分消耗；保留的具体全量见证仍可成功，但否定未被证明。
                     // Omitting unknown predicates must not prove impossibility
                     // and thereby authorize partial consumption. A known full
@@ -470,69 +488,83 @@ public final class CraftSearch {
                 // Once full completion was disproved, preparation may fill a
                 // deficit but may not replace already-available intermediates
                 // just to manufacture a superficially "productive" frontier.
-                if (partialMode && !existing.isEmpty()) candidates.clear();
-                var pinned = request.selections().get(need.path);
-                if (pinned != null) candidates.removeIf(e -> !e.id().equals(pinned));
-                candidates.sort(Comparator.<Entry>comparingInt(e -> estimatedMissing(e, state.ledger))
-                        .thenComparing(e -> e.id().toString()));
-                boolean permissionBlocked = false;
+                if (allowProducers && !deferProducers && !(partialMode && !existing.isEmpty())) {
+                    boolean automatic = pinnedId == null && (request.selections().isEmpty() || request.selections().keySet().stream()
+                            .noneMatch(path -> path.startsWith(need.path + ".")));
+                    // 可达木棍不等于有竹子。先排除输入无起点的生产者，避免为它们估价或误报未解锁。
+                    // Reachable sticks need not imply bamboo. Exclude unseeded producers before ranking or checking access.
+                    for (var producer : recipes.producing(need.ingredient)) {
+                        if (pinnedId != null && !producer.id().equals(pinnedId)) continue;
+                        if (!recipes.inputsReachable(producer, reachable) || recipes.isExactInverse(producer, parent)
+                                || pinnedId == null && producer.collectsWater()
+                                || recipes.requiresExistingProcessingInput(producer)
+                                    && !state.ledger.has(producer.requirements().getFirst().ingredient())
+                                || automatic && recipes.cannotImproveDemand(producer, need.ingredient, parent)) continue;
+                        candidates.add(producer);
+                    }
+                }
+                if (candidates.size() > 1) {
+                    candidates.sort(Comparator.<Entry>comparingInt(e -> estimatedMissing(e, state.ledger))
+                            .thenComparing(e -> e.id().toString()));
+                }
                 CraftingResultCode blockedReason = null;
                 int considered = 0;
                 for (Entry candidate : candidates) {
-                    if (state.active.contains(candidate.id())) continue;
-                    if (recipes.isExactInverse(candidate, state.grids.get(need.grid).recipe)) continue;
-                    // 可达性属于候选的输入而非仅其产物：经木板可达木棍不代表已有竹子起点。
-                    // 无起点且锁定的转换不能成为拒绝另一条已解锁目标有效准备的理由。
-                    // Reachability belongs to a candidate's inputs, not merely
-                    // its output (sticks reachable via planks do not seed bamboo).
-                    // An unseeded, locked conversion is not a reason to reject
-                    // an otherwise unlocked target's useful preparation.
-                    if (!candidate.requirements().stream().allMatch(r -> java.util.Arrays.stream(r.ingredient().getItems())
-                            .anyMatch(s -> reachable.contains(s.getItem())))) continue;
+                    boolean repeat = state.active.contains(candidate.id());
+                    if (repeat && (partialMode || candidate.furnace() != null)) continue;
                     // 固定原料既无生产者也无可能返还来源时，库存耗尽后此分支无法补足；只排除此具体生产者。
                     // 其他预留方式仍在前沿中，不能连带排除。
                     // A fixed raw input with neither producer nor possible
                     // return cannot be supplied by this branch after its stock
                     // runs out. This excludes only that concrete producer;
                     // alternate reservations still live in the frontier.
-                    if (!partialMode && candidate.requirements().stream().anyMatch(r -> !state.ledger.has(r.ingredient())
-                            && recipes.producing(r.ingredient()).isEmpty()
-                            && !recipes.hasUnsupportedProducer(r.ingredient()) && !recipes.mayReturn(r.ingredient()))) continue;
+                    if (!partialMode && hasUnsourcedInput(candidate, state.ledger)) continue;
                     var denied = recipes.unavailable(candidate);
                     if (denied != null) {
-                        permissionBlocked = true;
+                        // 无已绑定炉料的假设路线不应掩盖已有配方的真实缺料。
+                        // A hypothetical furnace route without its input in the ledger must not eclipse a concrete material deficit.
+                        if (candidate.furnace() != null && (denied == CraftingResultCode.MISSING_WORKSTATION
+                                || denied == CraftingResultCode.FURNACE_BUSY)
+                                && !state.ledger.has(candidate.requirements().getFirst().ingredient())) continue;
                         blockedReason = denied;
                         continue;
                     }
                     if (!reachable.contains(candidate.output().getItem())) continue;
+                    boolean stockCountsCoverInputs = repeat && stockCoversInputGroups(candidate, state.ledger);
+                    // 多槽可选原料的计数可能重叠；首轮重入允许正常搜寻补足可选项。
+                    // Counts may overlap across alternative slots. The first re-entry may prepare a missing choice.
+                    boolean allowPreparation = repeat && (!stockCountsCoverInputs || candidate.requirements().size() > 1
+                            && candidate.requirements().stream().anyMatch(r -> r.ingredient().getItems().length > 1));
+                    if (allowPreparation && !stockCountsCoverInputs && !canPrepareRepeat(candidate, state, need.depth)) continue;
+                    boolean alreadyReentered = allowPreparation && state.grids.values().stream()
+                            .anyMatch(grid -> !grid.ownsActive && grid.recipe.id().equals(candidate.id()));
+                    if (alreadyReentered) {
+                        budget.truncate();
+                        if (!stockCountsCoverInputs) continue;
+                    }
+                    boolean stockOnly = repeat && (!allowPreparation || alreadyReentered);
                     if (++considered > SearchBudget.MAX_CANDIDATES || need.depth >= SearchBudget.MAX_DEPTH) {
                         budget.truncate();
                         break;
                     }
                     if (preferred == null) {
-                        preferred = s -> expandRecipe(s, candidate, need.path, need.depth, need);
+                        preferred = s -> expandRecipe(s, candidate, need.path, need.depth, need, stockOnly);
                         continue;
                     }
                     if (!canFork(state, branches.size())) break;
-                    branches.add(s -> expandRecipe(s, candidate, need.path, need.depth, need));
+                    branches.add(s -> expandRecipe(s, candidate, need.path, need.depth, need, stockOnly));
                 }
                 if ((partialMode && existing.isEmpty()) || preferred == null) {
-                    var rejected = preferred == null && (permissionBlocked || state.ledger.hasProtected(need.ingredient))
-                            ? state.ledger.hasProtected(need.ingredient) ? CraftingResultCode.PROTECTED_INGREDIENTS : blockedReason
-                            : null;
-                    Consumer<State> markMissing = s -> {
-                        s.grids.get(need.grid).missing = true;
-                        s.missing.add(missing(need));
-                        if (rejected != null) s.rejected = rejected;
-                    };
+                    var rejected = preferred == null && state.ledger.hasProtected(need.ingredient)
+                            ? CraftingResultCode.PROTECTED_INGREDIENTS : blockedReason;
                     // 部分诊断须完成全部同级及根需求；中途失败尚无最终物品或数量结论。
                     // Partial diagnostics must finish all sibling/root demands;
                     // an intermediate failure has neither final items nor counts.
                     if (preferred == null) {
-                        if (partialMode) preferred = markMissing;
-                        else { markMissing.accept(state); remember(state); continue; }
+                        if (partialMode) preferred = s -> markMissing(s, need, rejected);
+                        else { markMissing(state, need, rejected); remember(state); continue; }
                     } else if (canFork(state, branches.size())) {
-                        branches.add(markMissing);
+                        branches.add(s -> markMissing(s, need, null));
                     }
                 }
                 // 单材料 FULL 余量槽不必逐次复制完整历史；省略优化键只会增加状态，不会删除备选或授予证明。
@@ -550,29 +582,29 @@ public final class CraftSearch {
                 // All deferred alternatives share one immutable preimage.
                 // Clone/expand only the branch actually visited, rather than
                 // all producers of every already-available ingredient slot.
-                State preimage = branches.isEmpty() ? null : state.copy();
-                preferred.accept(state);
-                // 先保留首选路线再接纳备选；增长只能挤出最低优先级旧备选，省略使否定失效而不否定具体成功见证。
-                // Reserve the preferred route before admitting any backups.
-                // Its growth can evict only the lowest-priority old backups;
-                // omissions invalidate negative evidence, not a full witness.
-                if (!makeRoom(state)) continue;
-                int kept = 0;
-                long room = MAX_RETAINED_BYTES - frontierBytes - memoBytes - state.retainedBytes();
-                while (kept < branches.size() && kept < SearchBudget.MAX_FRONTIER - frontier.size() - 1) {
-                    long bytes = new Branch(preimage, branches.get(kept)).retainedBytes();
-                    if (bytes > room) break;
-                    room -= bytes;
-                    kept++;
-                }
-                if (kept < branches.size()) budget.truncate();
-                for (int i = kept - 1; i >= 0; i--) {
-                    retain(new Branch(preimage, branches.get(i)));
-                }
-                retain(new Branch(state, null));
+                choose(state, preferred, branches);
             }
         }
         return null;
+    }
+
+    private void choose(State state, Consumer<State> preferred, List<Consumer<State>> alternatives) {
+        State preimage = alternatives.isEmpty() ? null : state.copy();
+        preferred.accept(state);
+        // 先为首选路线保留空间，略过备选时只能保留已证明的成功，不能证明无解。
+        // Reserve the preferred route first. Omitted alternatives invalidate a denial, not proven success.
+        if (!makeRoom(state)) return;
+        int kept = 0;
+        long room = MAX_RETAINED_BYTES - frontierBytes - memoBytes - state.retainedBytes();
+        while (kept < alternatives.size() && kept < SearchBudget.MAX_FRONTIER - frontier.size() - 1) {
+            long bytes = new Branch(preimage, alternatives.get(kept)).retainedBytes();
+            if (bytes > room) break;
+            room -= bytes;
+            kept++;
+        }
+        if (kept < alternatives.size()) budget.truncate();
+        for (int slot = kept - 1; slot >= 0; slot--) retain(new Branch(preimage, alternatives.get(slot)));
+        retain(new Branch(state, null));
     }
 
     private boolean rememberIdentity(Set<Object> identities, Supplier<Object> identity, long bytes, State current) {
@@ -641,41 +673,255 @@ public final class CraftSearch {
     }
 
     private void expandRecipe(State state, Entry recipe, String path, int depth, Need parent) {
+        expandRecipe(state, recipe, path, depth, parent, false);
+    }
+
+    private void expandRecipe(State state, Entry recipe, String path, int depth, Need parent, boolean stockOnly) {
         int id = state.nextGrid++;
-        Grid grid = new Grid(recipe);
+        Grid grid = new Grid(recipe, stockOnly, state.active.add(recipe.id()));
         grid.parent = parent;
-        grid.before = state.ledger.copy();
+        // 只有部分准备中没有任何投入的中间步骤需要回到展开前的账本。
+        // Only an unseeded intermediate in partial preparation can roll back to this ledger.
+        if (partialMode && parent != null) grid.before = state.ledger.copy();
         grid.startSteps = state.steps.size();
         grid.startMissing = state.missing.size();
         grid.startBindings = state.bindings;
         state.grids.put(id, grid);
-        state.active.add(recipe.id());
         if (parent != null) state.tasks.addFirst(new Supply(parent, id));
         state.tasks.addFirst(new Finish(recipe, id, path, parent == null));
-        var requirements = new ArrayList<>(recipe.requirements());
+        var requirements = recipe.requirements();
         // 在无关中间生产者回溯前发现固定原料缺口，仅改变访问顺序，不证明数量或存在性；返还物仍可能补足需求。
         // Detect a fixed raw-material deficit before backtracking through
         // unrelated intermediate producers. This changes only visit order;
         // it is not a quantity/presence proof (remainders may supply a need).
-        var producerless = new HashSet<Integer>();
-        if (phase == Phase.FULL) for (var r : requirements) {
-            if (recipes.producing(r.ingredient()).isEmpty() && !recipes.hasUnsupportedProducer(r.ingredient())
-                    && !recipes.mayReturn(r.ingredient()))
-                producerless.add(r.slot());
+        boolean rankProducers = phase == Phase.FULL && !stockOnly;
+        if (requirements.size() > 1 && (rankProducers || !orderedByOptions(requirements))) {
+            requirements = new ArrayList<>(requirements);
+            var producerless = new HashSet<Integer>();
+            if (rankProducers) for (var r : requirements) {
+                if (recipes.producing(r.ingredient()).isEmpty() && !recipes.hasUnsupportedProducer(r.ingredient())
+                        && !recipes.mayReturn(r.ingredient()))
+                    producerless.add(r.slot());
+            }
+            requirements.sort(Comparator.<CraftingRecipes.Requirement>comparingInt(r -> r.ingredient().getItems().length)
+                    .thenComparingInt(r -> producerless.contains(r.slot()) ? 0 : 1));
         }
-        requirements.sort(Comparator.<CraftingRecipes.Requirement>comparingInt(r -> r.ingredient().getItems().length)
-                .thenComparingInt(r -> producerless.contains(r.slot()) ? 0 : 1));
         for (int i = requirements.size() - 1; i >= 0; i--) {
             var requirement = requirements.get(i);
-            state.tasks.addFirst(new Need(requirement.ingredient(), id, requirement.slot(),
+            var ingredient = requirement.ingredient();
+            if (recipe.collectsWater() && requirement.slot() == 1) {
+                int heat = state.heat == null ? 0 : state.heat.getOrDefault(recipe.furnace().station(), 0);
+                ingredient = waterContainer(request, path, recipe, ingredient, heat);
+            }
+            state.tasks.addFirst(new Need(ingredient, id, requirement.slot(),
                     path + "." + requirement.slot(), depth + 1));
         }
+    }
+
+    // 现货阶段的等价槽已按备选数排好时无需复制排序。完整搜索仍须比较生产者。
+    // An already ordered stock grid needs no copy or sort. Full search still ranks producers on ties.
+    private static boolean orderedByOptions(List<CraftingRecipes.Requirement> requirements) {
+        int previous = 0;
+        for (var slot : requirements) {
+            int size = slot.ingredient().getItems().length;
+            if (size < previous) return false;
+            previous = size;
+        }
+        return true;
     }
 
     private void bind(State state, Need need, ResourceLedger.Taken taken) {
         state.ledger.take(taken);
         state.grids.get(need.grid).taken[need.slot] = taken;
         state.bindings++;
+    }
+
+    private boolean hasUnsourcedInput(Entry candidate, ResourceLedger ledger) {
+        for (var requirement : candidate.requirements()) {
+            var ingredient = requirement.ingredient();
+            if (!ledger.has(ingredient) && recipes.producing(ingredient).isEmpty()
+                    && !recipes.hasUnsupportedProducer(ingredient) && !recipes.mayReturn(ingredient)) return true;
+        }
+        return false;
+    }
+
+    /** 合并相同原料组的数量。重叠的组仍须由同一账本逐槽绑定，不能把各组的可用数量相加。
+     * Count identical ingredient groups together. Overlapping groups still have to bind against one ledger. */
+    private boolean stockCoversInputGroups(Entry recipe, ResourceLedger ledger) {
+        var counts = new HashMap<Ingredient, Integer>();
+        for (var requirement : recipe.requirements()) {
+            var ingredient = requirement.ingredient();
+            int count = counts.merge(ingredient, 1, Integer::sum);
+            if (ledger.availableUpTo(ingredient, count) < count) return false;
+        }
+        return true;
+    }
+
+    /** 从当前账本找一条回补投入的依赖路径。探测不扣料，只允许之后由正常搜索核对整批数量。
+     * Look for an input path from current stock. The probe reserves nothing; ordinary search must fund the whole batch. */
+    private boolean canPrepareRepeat(Entry recipe, State state, int depth) {
+        var path = new HashSet<ResourceLocation>();
+        path.add(recipe.id());
+        return canPrepareInputs(recipe, state.ledger, path, depth, new int[]{SearchBudget.MAX_CANDIDATES});
+    }
+
+    private boolean canPrepareInputs(Entry recipe, ResourceLedger ledger, Set<ResourceLocation> path, int depth, int[] remaining) {
+        var counts = new HashMap<Ingredient, Integer>();
+        for (var requirement : recipe.requirements()) {
+            var ingredient = requirement.ingredient();
+            int count = counts.merge(ingredient, 1, Integer::sum);
+            if (ledger.availableUpTo(ingredient, count) == count) continue;
+            if (recipes.hasUnsupportedProducer(ingredient)) {
+                unsupportedRelation = true;
+                budget.truncate();
+            }
+            boolean supplied = false;
+            for (var producer : recipes.producing(ingredient)) {
+                if (producer.furnace() != null || recipes.unavailable(producer) != null || path.contains(producer.id())) continue;
+                if (depth >= SearchBudget.MAX_DEPTH || remaining[0]-- <= 0 || !budget.alive()) {
+                    budget.truncate();
+                    break;
+                }
+                path.add(producer.id());
+                supplied = stockCoversInputGroups(producer, ledger)
+                        || canPrepareInputs(producer, ledger, path, depth + 1, remaining);
+                path.remove(producer.id());
+                if (supplied) break;
+            }
+            if (!supplied) return false;
+        }
+        return true;
+    }
+
+    /** 直接取料会使种子少于再次开工所需的数量时，先尝试一批可用现有库存支付的自产。
+     * 数量预检不证明相交原料组可同时支付，后续仍用同一账本绑定并保留直接取料分支。
+     * Try one stock-funded reproduction before taking a unit that would leave too few seeds to start again.
+     * Count checks do not prove that overlapping groups can be funded together; bind through the same ledger and retain stock use. */
+    private Entry preferredSeededProducer(State state, Need need, ResourceLedger.Taken existing, ResourceLocation pinnedId) {
+        if (need.depth >= SearchBudget.MAX_DEPTH
+                || state.steps.size() + request.batches() - state.completed >= maxPlanSteps) return null;
+        var producers = recipes.seededProducers(existing.stack().getItem());
+        if (producers.isEmpty()) return null;
+        // 首选自产也必须为直接取料留一个分支，并给新网格及其账本前像留空间。
+        // A reproduction preference must leave room for direct stock use and the new grid's preimage.
+        if (frontier.size() + 2 > SearchBudget.MAX_FRONTIER
+                || frontierBytes + memoBytes + 2 * (state.retainedBytes() + state.ledger.retainedBytes() + 4096L)
+                        > MAX_RETAINED_BYTES) return null;
+        int considered = 0;
+        for (var producer : producers) {
+            if (++considered > SearchBudget.MAX_CANDIDATES || !budget.alive()) break;
+            var copy = producer.recipe();
+            if (pinnedId != null && !pinnedId.equals(copy.id()) || state.active.contains(copy.id())
+                    || recipes.unavailable(copy) != null || !ItemStack.isSameItemSameComponents(existing.stack(), copy.output())) continue;
+            int seeds = producer.seedCount();
+            // 只为当前唯一可用的材料变体保种；仍有其他可用物品时，沿用常规材料选择。
+            // Preserve a seed only for the sole available input variant; ordinary substitution keeps its existing priority.
+            if (state.ledger.availableUpTo(need.ingredient, seeds + 1) != seeds
+                    || state.ledger.availableUpTo(producer.seed(), seeds) != seeds) continue;
+            if (producer.inputs().stream().allMatch(input ->
+                    state.ledger.availableUpTo(input.ingredient(), input.count()) == input.count())) return copy;
+        }
+        return null;
+    }
+
+    /** 每种炉型在同一条路线内共用余火，燃料从材料账本实际预留。
+     * Heat stays within one route and furnace type; fuel is reserved from the material ledger. */
+    private boolean fuelReady(State state, Grid grid, Finish finish) {
+        if (state.cookingBatches >= recipes.maxFurnaceBatches()) {
+            state.rejected = CraftingResultCode.FURNACE_BATCH_LIMIT;
+            remember(state);
+            return false;
+        }
+        var furnace = finish.recipe.furnace();
+        if (!furnace.requiresFuel()) {
+            state.cookingBatches++;
+            return true;
+        }
+        if (state.heat == null) state.heat = new java.util.EnumMap<>(org.craftablemc.craftable.workstation.WorkstationCapability.class);
+        int heat = state.heat.getOrDefault(furnace.station(), 0);
+        // 捕获路线的熔岩桶已在原料账本中扣除。只在炉步骤完成时结转一次热量。
+        // The water route's lava bucket is already debited. Carry its heat forward exactly once, at step completion.
+        if (finish.recipe.collectsWater() && grid.taken[1].stack().is(net.minecraft.world.item.Items.LAVA_BUCKET)) {
+            int lavaHeat = recipes.fuelTicks(furnace, grid.taken[1].stack());
+            if (lavaHeat == 0) { state.rejected = CraftingResultCode.MISSING_FUEL; remember(state); return false; }
+            heat += lavaHeat;
+        }
+        if (heat >= furnace.ticks()) {
+            state.heat.put(furnace.station(), heat - furnace.ticks());
+            state.cookingBatches++;
+            return true;
+        }
+        if (grid.fuels.size() >= 9 - finish.recipe.inputSlots()) {
+            budget.truncate();
+            return false;
+        }
+        // 先使用同炉余热。只有确实要添火才约束这一批的新投入，绝不回退到自动。
+        // Reuse heat before constraining new fuel. A missing pin never falls back to another item.
+        var pin = request.fuel(finish.path, finish.recipe.id());
+        var options = state.ledger.choices(pin == null ? recipes.fuels(furnace)
+                : Ingredient.of(net.minecraft.core.registries.BuiltInRegistries.ITEM.get(pin)));
+        if (options.isEmpty()) {
+            state.rejected = CraftingResultCode.MISSING_FUEL;
+            remember(state);
+            return false;
+        }
+        // 只有一个来源时无需比较或创建备选，续算仍照常入队并计费。
+        // A sole source needs no ranking or branch. Queue and charge the continuation as usual.
+        if (options.size() == 1) {
+            burnFuel(state, finish, options.getFirst());
+            push(state);
+            return false;
+        }
+        int deficit = furnace.ticks() - heat;
+        var ranked = new ArrayList<FuelChoice>(options.size());
+        for (var fuel : options)
+            ranked.add(new FuelChoice(finish, fuel, fuelRank(recipes.fuelTicks(furnace, fuel.stack()), deficit)));
+        ranked.sort(null);
+        var alternatives = new ArrayList<Consumer<State>>();
+        for (int i = 1; i < ranked.size() && canFork(state, alternatives.size()); i++)
+            alternatives.add(ranked.get(i));
+        choose(state, ranked.getFirst(), alternatives);
+        return false;
+    }
+
+    // 随搜索类型预加载排序和分支操作。每种燃料只算一次，同分保留账本顺序。
+    // Link with the search types at startup. Rank each option once and preserve ledger order on ties.
+    private final class FuelChoice implements Consumer<State>, Comparable<FuelChoice> {
+        private final Finish finish;
+        private final ResourceLedger.Taken fuel;
+        private final int rank;
+
+        FuelChoice(Finish finish, ResourceLedger.Taken fuel, int rank) {
+            this.finish = finish;
+            this.fuel = fuel;
+            this.rank = rank;
+        }
+
+        @Override public int compareTo(FuelChoice other) { return Integer.compare(rank, other.rank); }
+        @Override public void accept(State state) { burnFuel(state, finish, fuel); }
+    }
+
+    static int fuelRank(int ticks, int deficit) {
+        return ticks >= deficit ? ticks - deficit : 32_000 + deficit - ticks;
+    }
+
+    // 接水的熔岩桶同时占用容器和燃料两个角色。禁止另加一份，或借容器烧掉未指定的燃料。
+    // One lava bucket fills both roles. Do not charge a second bucket or bypass a pin through the container slot.
+    static Ingredient waterContainer(CraftRequest request, String path, Entry recipe, Ingredient fallback, int heat) {
+        var pin = request.fuel(path, recipe.id());
+        if (pin == null) return fallback;
+        return Ingredient.of(heat < recipe.furnace().ticks()
+                && net.minecraft.core.registries.BuiltInRegistries.ITEM.get(pin) == net.minecraft.world.item.Items.LAVA_BUCKET
+                ? net.minecraft.world.item.Items.LAVA_BUCKET : net.minecraft.world.item.Items.BUCKET);
+    }
+
+    private void burnFuel(State state, Finish finish, ResourceLedger.Taken fuel) {
+        var furnace = finish.recipe.furnace();
+        state.ledger.take(fuel);
+        state.grids.get(finish.grid).fuels.add(fuel);
+        int previous = state.heat.getOrDefault(furnace.station(), 0);
+        state.heat.put(furnace.station(), Math.addExact(previous, recipes.fuelTicks(furnace, fuel.stack())));
+        state.tasks.addFirst(finish);
     }
 
     /** 仅为必要操作数下界：每个根需一次操作，固定重复材料至少再需 ceil(缺口/最大产量) 次。
@@ -714,8 +960,19 @@ public final class CraftSearch {
     }
 
     private int estimatedMissing(Entry entry, ResourceLedger ledger) {
+        // 一粒铁粒不能让九粒合锭排到现成矿石前。只在材料完全同类时用整批数量来排序。
+        // One nugget cannot make a batch of nine appear as cheap as smelting available ore. Count identical slots jointly.
+        var requirements = entry.requirements();
+        if (requirements.size() > 1) {
+            var first = requirements.getFirst().ingredient();
+            var items = first.getItems();
+            if (items.length == 1 && requirements.stream().allMatch(r -> {
+                var options = r.ingredient().getItems();
+                return options.length == 1 && ItemStack.isSameItem(items[0], options[0]);
+            })) return requirements.size() - ledger.availableUpTo(first, requirements.size());
+        }
         int result = 0;
-        for (var requirement : entry.requirements()) if (!ledger.has(requirement.ingredient())) result++;
+        for (var requirement : requirements) if (!ledger.has(requirement.ingredient())) result++;
         return result;
     }
 
@@ -732,10 +989,11 @@ public final class CraftSearch {
             shared.attempts++;
         }
         Set<Item> result = shared.working;
+        var entries = recipes.reachableEntries();
         while (true) {
-            while (shared.cursor < recipes.entries().size()) {
+            while (shared.cursor < entries.size()) {
                 if (!allowance.canContinue()) return false;
-                Entry entry = recipes.entries().get(shared.cursor++);
+                Entry entry = entries.get(shared.cursor++);
                 // 松弛忽略权限以保留对真实被锁中间物的诊断；实际展开时逐配方校验，此集合从不授权。
                 // This relaxation ignores permissions so a genuinely needed
                 // locked intermediate can still be diagnosed by search. Every
@@ -767,12 +1025,23 @@ public final class CraftSearch {
         }
     }
 
+    private static void markMissing(State state, Need need, CraftingResultCode rejected) {
+        state.grids.get(need.grid).missing = true;
+        state.missing.add(missing(need));
+        if (rejected != null) state.rejected = rejected;
+    }
+
     private static CraftPlan.Missing missing(Need need) {
-        return new CraftPlan.Missing(need.path, java.util.Arrays.stream(need.ingredient.getItems())
-                .limit(16).map(s -> s.copyWithCount(1)).toList(), 1);
+        var options = need.ingredient.getItems();
+        var alternatives = new ArrayList<ItemStack>(Math.min(16, options.length));
+        for (int i = 0; i < Math.min(16, options.length); i++) alternatives.add(options[i].copyWithCount(1));
+        return new CraftPlan.Missing(need.path, alternatives, 1);
     }
 
     private static List<CraftPlan.Missing> mergeMissing(List<CraftPlan.Missing> source) {
+        // 首个缺口没有合并对象，保留原有备选和路径即可。
+        // A single deficit has nothing to merge. Keep its path and alternatives intact.
+        if (source.size() < 2) return List.copyOf(source);
         Map<Object, CraftPlan.Missing> result = new LinkedHashMap<>();
         for (var item : source) {
             var identity = item.alternatives().stream().map(ResourceLedger.Key::of).toList();
@@ -818,20 +1087,26 @@ public final class CraftSearch {
 
     private static final class Grid {
         final Entry recipe;
+        final boolean stockOnly;
+        final boolean ownsActive;
         final ResourceLedger.Taken[] taken;
+        final List<ResourceLedger.Taken> fuels = new ArrayList<>();
         boolean missing;
         Need parent;
         ResourceLedger before;
         int startSteps;
         int startMissing;
         int startBindings;
-        Grid(Entry recipe) {
+        Grid(Entry recipe, boolean stockOnly, boolean ownsActive) {
             this.recipe = recipe;
-            taken = new ResourceLedger.Taken[recipe.gridSize() * recipe.gridSize()];
+            this.stockOnly = stockOnly;
+            this.ownsActive = ownsActive;
+            taken = new ResourceLedger.Taken[recipe.inputSlots()];
         }
         Grid copy() {
-            Grid copy = new Grid(recipe);
+            Grid copy = new Grid(recipe, stockOnly, ownsActive);
             System.arraycopy(taken, 0, copy.taken, 0, taken.length);
+            copy.fuels.addAll(fuels);
             copy.missing = missing;
             copy.parent = parent;
             copy.before = before;
@@ -840,12 +1115,23 @@ public final class CraftSearch {
             copy.startBindings = startBindings;
             return copy;
         }
-        List<ItemStack> items() {
-            return java.util.Arrays.stream(taken).map(t -> t == null ? ItemStack.EMPTY : t.stack().copy()).toList();
+        CraftPlan.Step assemble(org.craftablemc.craftable.recipe.PlanningInput input, String path, ResourceLedger ledger) {
+            int size = taken.length + fuels.size();
+            var stacks = new ArrayList<ItemStack>(size);
+            var origins = new ArrayList<Integer>(size);
+            for (var slot : taken) {
+                stacks.add(slot == null ? ItemStack.EMPTY : slot.stack().copy());
+                origins.add(ledger.origin(slot));
+            }
+            for (var fuel : fuels) {
+                stacks.add(fuel.stack());
+                origins.add(ledger.origin(fuel));
+            }
+            return input.assemble(recipe, path, stacks, origins);
         }
         Object identity() {
-            return List.of(missing, java.util.Arrays.stream(taken).map(t -> t == null ? List.of()
-                    : List.of(t.source(), t.lot(), ResourceLedger.Key.of(t.stack()))).toList());
+            return List.of(stockOnly, ownsActive, missing, java.util.Arrays.stream(taken).map(t -> t == null ? List.of()
+                    : List.of(t.source(), t.lot(), ResourceLedger.Key.of(t.stack()))).toList(), fuels);
         }
     }
 
@@ -860,6 +1146,8 @@ public final class CraftSearch {
         int nextGrid;
         int completed;
         int bindings;
+        int cookingBatches;
+        java.util.EnumMap<org.craftablemc.craftable.workstation.WorkstationCapability, Integer> heat;
         CraftingResultCode rejected;
 
         State(ResourceLedger ledger) { this.ledger = ledger; }
@@ -873,7 +1161,7 @@ public final class CraftSearch {
         State copy() {
             State copy = new State(ledger.copy());
             copy.tasks.addAll(tasks);
-            grids.forEach((id, grid) -> copy.grids.put(id, grid.copy()));
+            for (var grid : grids.entrySet()) copy.grids.put(grid.getKey(), grid.getValue().copy());
             copy.results.putAll(results);
             copy.active.addAll(active);
             copy.steps.addAll(steps);
@@ -881,14 +1169,17 @@ public final class CraftSearch {
             copy.nextGrid = nextGrid;
             copy.completed = completed;
             copy.bindings = bindings;
+            copy.cookingBatches = cookingBatches;
+            if (heat != null) copy.heat = new java.util.EnumMap<>(heat);
             copy.rejected = rejected;
             return copy;
         }
         Object identity(Need current) {
             var gridKeys = new java.util.TreeMap<Integer, Object>();
             grids.forEach((id, grid) -> gridKeys.put(id, grid.identity()));
-            return List.of(current, List.copyOf(tasks), ledger.identity(), gridKeys, Set.copyOf(active),
+            return List.of(current, List.copyOf(tasks), ledger.identity(), gridKeys, Set.copyOf(active), heatIdentity(),
                     completed, bindings, steps.stream().map(s -> List.of(s.recipe().id(), s.path())).toList(), Map.copyOf(results));
         }
+        Object heatIdentity() { return heat == null ? List.of() : List.of(Map.copyOf(heat), cookingBatches); }
     }
 }

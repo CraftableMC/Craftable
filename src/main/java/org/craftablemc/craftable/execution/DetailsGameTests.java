@@ -10,8 +10,10 @@ import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import net.neoforged.neoforge.network.connection.ConnectionType;
 import org.craftablemc.craftable.Craftable;
+import org.craftablemc.craftable.network.CraftingDetailPayloads;
 import org.craftablemc.craftable.planner.CraftRequest;
 import org.craftablemc.craftable.planner.PlanView;
+import org.craftablemc.craftable.planner.SearchBudget;
 import org.craftablemc.craftable.recipe.CraftingRecipes;
 
 /** 核对解释图与真实有序成本分离：共享展示不得制造材料、已完成根或截断后仍可执行的令牌。
@@ -37,7 +39,7 @@ public final class DetailsGameTests {
                     List.of(), List.of(), List.of(large, large, large), List.of(new ItemStack(Items.STICK)),
                     List.of(), List.of(), List.of());
             var payload = new org.craftablemc.craftable.network.CraftingDetailPayloads.PreviewResponse(0, 7,
-                    new CraftingService.Draft(java.util.UUID.randomUUID(), view, new PlanView.Choices(List.of(), false)));
+                    new CraftingService.Draft(java.util.UUID.randomUUID(), view, new PlanView.Choices(List.of(), false), false));
             org.craftablemc.craftable.network.CraftingDetailPayloads.PreviewResponse.CODEC.encode(buffer, payload);
             helper.assertTrue(buffer.readableBytes() < 65536, "oversized detail escaped byte cap");
             var decoded = org.craftablemc.craftable.network.CraftingDetailPayloads.PreviewResponse.CODEC.decode(buffer);
@@ -78,10 +80,11 @@ public final class DetailsGameTests {
             var buffer = new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.buffer(), player.registryAccess(), ConnectionType.OTHER);
             try {
                 var payload = new org.craftablemc.craftable.network.CraftingDetailPayloads.PreviewResponse(0, 1,
-                        new CraftingService.Draft(java.util.UUID.randomUUID(), view, choices));
+                        new CraftingService.Draft(java.util.UUID.randomUUID(), view, choices, true));
                 org.craftablemc.craftable.network.CraftingDetailPayloads.PreviewResponse.CODEC.encode(buffer, payload);
                 helper.assertTrue(buffer.readableBytes() < 65536, "ordinary graph exceeds byte cap");
                 var decoded = org.craftablemc.craftable.network.CraftingDetailPayloads.PreviewResponse.CODEC.decode(buffer);
+                helper.assertTrue(decoded.draft().timedOrder(), "wire lost timed order requirement");
                 helper.assertValueEqual(decoded.draft().view().operations().get(2).inputOrigins(),
                         view.operations().get(2).inputOrigins(), "wire lost shared origins");
                 helper.assertValueEqual(org.craftablemc.craftable.planner.CraftPlan.stackKeys(decoded.draft().view().consumed()),
@@ -94,6 +97,29 @@ public final class DetailsGameTests {
                 helper.assertFalse(changed.reviewIdentity().equals(view.reviewIdentity()),
                         "new overflow must require another explicit review");
             } finally { buffer.release(); }
+        } finally { PlanningTestSupport.remove(player); }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = "minecraft", template = EMPTY)
+    public static void cappedWoolChoicesKeepTheDisplayedRecipe(GameTestHelper helper) {
+        // 画的中间一格能用任意羊毛。16 种染色配方按 ID 都排在线织白色羊毛之前。
+        // Every dye recipe sorts before the string route that actually supplies this painting.
+        var player = PlanningTestSupport.player(helper);
+        try {
+            var catalog = new CraftingRecipes(player, true);
+            var result = PlanningTestSupport.search(player, "painting", 1, false, true,
+                    new ItemStack(Items.STICK, 8), new ItemStack(Items.STRING, 4));
+            var request = request("painting");
+            var view = PlanView.from(catalog, request, result, List.of(), List.of());
+            var wool = ResourceLocation.withDefaultNamespace("white_wool_from_string");
+            var node = view.nodes().stream().filter(n -> n.recipes().contains(wool)).findFirst().orElseThrow();
+            var choices = view.choices(catalog, request, node.path());
+            var ids = choices.candidates().stream().map(PlanView.Candidate::recipe).toList();
+            helper.assertTrue(choices.truncated(), "a partial wool catalog was presented as complete");
+            helper.assertValueEqual(ids.stream().distinct().count(), (long) SearchBudget.MAX_CANDIDATES,
+                    "reserving the active recipe changed the candidate budget or duplicated a card");
+            helper.assertTrue(ids.contains(wool), "the card limit hid the active string-to-wool recipe");
         } finally { PlanningTestSupport.remove(player); }
         helper.succeed();
     }
@@ -112,6 +138,9 @@ public final class DetailsGameTests {
             helper.assertTrue(view.nodes().stream().anyMatch(n -> n.path().equals("0") && n.explanation()),
                     "blocked root shown as actual operation");
             helper.assertValueEqual(view.operations().size(), 2, "explanation appended fake operations");
+            helper.assertTrue(view.nodes().stream().filter(n -> !n.explanation())
+                    .allMatch(n -> n.toProduce() == 0 && n.estimated().isEmpty()),
+                    "a real partial frontier also acquired an estimated supply");
             helper.assertTrue(view.nodes().stream().anyMatch(n -> !n.reference().isEmpty()),
                     "partial explanation did not share actual stick frontier");
             helper.assertTrue(view.nodes().stream().noneMatch(n -> n.recipes().stream().anyMatch(id -> id.getPath().equals("diamond_block"))),
@@ -148,9 +177,57 @@ public final class DetailsGameTests {
             var planks = birch.nodes().stream().filter(n -> n.path().equals("0.0")).findFirst().orElseThrow();
             helper.assertTrue(planks.needs().size() == 1 && planks.needs().getFirst().is(Items.BIRCH_PLANKS),
                     "changing planks recipe did not change its displayed output");
+            helper.assertTrue(ItemStack.matches(planks.estimated(), new ItemStack(Items.BIRCH_PLANKS, 4)),
+                    "the projected batch ignored the selected planks variant");
             helper.assertTrue(birch.operations().isEmpty() && birch.consumed().isEmpty()
                     && birch.code() == blocked.code(), "selection explanation became an executable plan");
         } finally { PlanningTestSupport.remove(player); }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = "minecraft", template = EMPTY)
+    public static void goldBlockSketchSharesOutputWithoutSettlingIt(GameTestHelper helper) {
+        // 八格共用一批。两件胸甲加一锭现货时，首格同时有库存和补做，不能靠分支总需求倒推产量。
+        // Eight slots share a batch. For two chestplates the first slot mixes loose gold and a top-up.
+        var player = PlanningTestSupport.player(helper);
+        var buffer = new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.buffer(),
+                player.registryAccess(), ConnectionType.OTHER);
+        try {
+            var catalog = new CraftingRecipes(player, true);
+            var split = producer(catalog, Items.GOLD_INGOT, Items.GOLD_BLOCK);
+            var root = request("golden_chestplate").recipe();
+            var pins = new java.util.TreeMap<String, ResourceLocation>();
+            catalog.find(root).requirements().forEach(r -> pins.put("0." + r.slot(), split.id()));
+            var blocked = org.craftablemc.craftable.planner.SearchResult.blocked(
+                    org.craftablemc.craftable.api.CraftingResultCode.MISSING_INGREDIENTS);
+            for (int batches : List.of(1, 2)) {
+                var req = new CraftRequest(root, batches, false, false, CraftRequest.PartialPolicy.EXPLICIT_SAFE, pins);
+                var view = PlanView.from(catalog, req, blocked, List.of(),
+                        batches == 1 ? List.of() : List.of(new ItemStack(Items.GOLD_INGOT)));
+                var draft = new CraftingService.Draft(CraftingDetailPayloads.NO_TOKEN, view, new PlanView.Choices(List.of(), false), false);
+                var local = CraftingDetailPayloads.boundedLocal(draft, player.registryAccess());
+                CraftingDetailPayloads.PreviewResponse.CODEC.encode(buffer, new CraftingDetailPayloads.PreviewResponse(0, 1, draft));
+                var remote = CraftingDetailPayloads.PreviewResponse.CODEC.decode(buffer).draft();
+                for (var displayed : List.of(local, remote)) {
+                    var sketch = displayed.view();
+                    var ingots = sketch.nodes().stream().filter(n -> pins.containsKey(n.path())).toList();
+                    var source = ingots.stream().filter(n -> !n.estimated().isEmpty()).findFirst().orElseThrow();
+                    source.estimated().setCount(1);
+                    helper.assertTrue(ItemStack.matches(source.estimated(), new ItemStack(Items.GOLD_INGOT, 9 * batches))
+                            && source.toProduce() == 1 && source.needs().getFirst().getCount() == batches,
+                            "whole output, loose stock and first branch allocation were conflated");
+                    helper.assertValueEqual(ingots.stream().filter(n -> n.reference().equals(source.path())
+                            && n.estimated().isEmpty() && n.toProduce() == batches).count(), 7L, "shared batch lost its allocation");
+                    helper.assertValueEqual(displayed.token(), CraftingDetailPayloads.NO_TOKEN, "a forecast authorized production");
+                    helper.assertTrue(sketch.operations().isEmpty() && sketch.consumed().isEmpty()
+                            && sketch.surplus().isEmpty() && sketch.primary().isEmpty(), "a forecast became real goods");
+                    helper.assertValueEqual(sketch.reviewIdentity(), new PlanView(sketch.code(), sketch.workbench(), true,
+                            0, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of()).reviewIdentity(),
+                            "explanatory quantities entered confirmation identity");
+                }
+                buffer.clear();
+            }
+        } finally { buffer.release(); PlanningTestSupport.remove(player); }
         helper.succeed();
     }
 
@@ -288,6 +365,108 @@ public final class DetailsGameTests {
                         target.equals("iron_block") ? ResourceLocation.withDefaultNamespace("iron_block") : split.id())),
                         "display hid executable conversion");
             }
+        } finally { PlanningTestSupport.remove(player); }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = "minecraft", template = EMPTY)
+    public static void unknownColorSketchStopsRecoloringWithoutChangingMissingEvidence(GameTestHelper helper) {
+        var player = PlanningTestSupport.player(helper);
+        try {
+            var catalog = new CraftingRecipes(player, true);
+            var request = request("red_carpet").withBatches(3);
+            var missing = List.of(new org.craftablemc.craftable.planner.CraftPlan.Missing("0.0",
+                    List.of(new ItemStack(Items.RED_WOOL)), 6));
+            var unknown = new org.craftablemc.craftable.planner.SearchResult(
+                    org.craftablemc.craftable.api.CraftingResultCode.SEARCH_BUDGET_EXCEEDED,
+                    java.util.Optional.empty(), missing, false, 1);
+            var view = PlanView.from(catalog, request, unknown, List.of(), List.of());
+            // 无料草图可留下羊毛缺项或沿线做白羊毛的短路，不能把换色环画成不断增加的材料需求。
+            // With no stock, keep a wool leaf or the short string-to-white-wool route, never an expanding recoloring loop.
+            var dye = ResourceLocation.withDefaultNamespace("dye_red_wool");
+            helper.assertTrue(view.nodes().stream().anyMatch(n -> n.recipes().contains(dye)),
+                    "target wool coloring disappeared from the sketch");
+            helper.assertTrue(view.nodes().stream().flatMap(n -> n.recipes().stream())
+                    .filter(id -> id.getPath().startsWith("dye_") && id.getPath().endsWith("_wool"))
+                    .allMatch(dye::equals), "default sketch recursively recolored missing wool");
+            var displayedColor = view.nodes().stream().filter(n -> n.recipes().contains(dye)).findFirst().orElseThrow();
+            var colored = displayedColor.reference().isEmpty() ? displayedColor : view.nodes().stream()
+                    .filter(n -> n.path().equals(displayedColor.reference())).findFirst().orElse(null);
+            helper.assertTrue(colored != null && colored.recipes().contains(dye),
+                    "shared color demand did not reference its producing node");
+            var woolRequirement = catalog.find(dye).requirements().stream()
+                    .filter(r -> r.ingredient().test(new ItemStack(Items.WHITE_WOOL))).findFirst().orElse(null);
+            helper.assertTrue(woolRequirement != null, "vanilla coloring fixture has no wool input");
+            int woolSlot = woolRequirement.slot();
+            var wool = view.nodes().stream().filter(n -> n.path().equals(colored.path() + "." + woolSlot))
+                    .findFirst().orElse(null);
+            helper.assertTrue(wool != null, "color producer lost its actual wool demand node");
+            helper.assertTrue(!wool.needs().isEmpty() && wool.needs().stream().allMatch(s -> s.getCount() == 6),
+                    "wool alternatives or the selected output lost their six-item demand");
+            helper.assertValueEqual(view.missing(), missing, "sketch rewrote the search's missing evidence");
+            helper.assertValueEqual(view.code(), unknown.code(), "unknown sketch invented a definite result");
+            helper.assertTrue(view.operations().isEmpty() && view.consumed().isEmpty() && view.primary().isEmpty(),
+                    "unknown sketch fabricated execution or delivery");
+        } finally { PlanningTestSupport.remove(player); }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = "minecraft", template = EMPTY)
+    public static void defaultSketchPrefersStockBackedBatchesOverAlphabeticalWood(GameTestHelper helper) {
+        var player = PlanningTestSupport.player(helper);
+        try {
+            var catalog = new CraftingRecipes(player, true);
+            var blocked = org.craftablemc.craftable.planner.SearchResult.blocked(
+                    org.craftablemc.craftable.api.CraftingResultCode.MISSING_INGREDIENTS);
+            var view = PlanView.from(catalog, request("stick").withBatches(3), blocked,
+                    List.of(), List.of(new ItemStack(Items.BIRCH_LOG, 2)));
+            helper.assertTrue(view.nodes().stream().anyMatch(n -> n.recipes()
+                    .contains(ResourceLocation.withDefaultNamespace("birch_planks"))),
+                    "sketch ignored available birch logs for an alphabetical wood route");
+            helper.assertTrue(view.nodes().stream().noneMatch(n -> n.recipes()
+                    .contains(ResourceLocation.withDefaultNamespace("acacia_planks"))),
+                    "sketch selected unavailable alphabetical planks");
+            helper.assertValueEqual(view.nodes().stream().flatMap(n -> n.needs().stream())
+                    .filter(s -> s.is(Items.BIRCH_LOG)).mapToInt(ItemStack::getCount).sum(), 2,
+                    "six planks did not share exactly two four-plank batches");
+            helper.assertValueEqual(view.nodes().stream().filter(n -> n.path().equals("0"))
+                    .flatMap(n -> n.needs().stream()).mapToInt(ItemStack::getCount).sum(), 12,
+                    "three stick batches were mislabeled as three items");
+            helper.assertTrue(view.operations().isEmpty() && view.consumed().isEmpty(),
+                    "stock-backed sketch became an actual plan");
+        } finally { PlanningTestSupport.remove(player); }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = "minecraft", template = EMPTY)
+    public static void metalScrapSketchNeedsExistingGearButPreservesExplicitChoice(GameTestHelper helper) {
+        var player = PlanningTestSupport.player(helper);
+        try {
+            var catalog = new CraftingRecipes(player, true, org.craftablemc.craftable.config.DirectPreparationPolicy.DEFAULT,
+                    org.craftablemc.craftable.workstation.WorkstationCapability.FURNACE.bit(), 64);
+            var blocked = org.craftablemc.craftable.planner.SearchResult.blocked(
+                    org.craftablemc.craftable.api.CraftingResultCode.MISSING_INGREDIENTS);
+            var request = request("iron_ingot_from_nuggets");
+            var recycle = ResourceLocation.withDefaultNamespace("iron_nugget_from_smelting");
+            var empty = PlanView.from(catalog, request, blocked, List.of(), List.of());
+            helper.assertTrue(empty.nodes().stream().noneMatch(n -> n.recipes().contains(recycle)),
+                    "missing nuggets expanded into equipment manufactured for recycling");
+            helper.assertValueEqual(empty.nodes().stream().flatMap(n -> n.needs().stream())
+                    .filter(s -> s.is(Items.IRON_NUGGET)).mapToInt(ItemStack::getCount).sum(), 9,
+                    "unexpanded nugget demand was multiplied by a fabricated equipment route");
+            var stocked = PlanView.from(catalog, request, blocked, List.of(), List.of(new ItemStack(Items.IRON_BOOTS)));
+            helper.assertTrue(stocked.nodes().stream().anyMatch(n -> n.recipes().contains(recycle)),
+                    "existing recyclable equipment disappeared from the sketch");
+            helper.assertTrue(stocked.nodes().stream().filter(n -> !n.path().equals("0"))
+                            .flatMap(n -> n.needs().stream()).noneMatch(s -> s.is(Items.IRON_INGOT)),
+                    "reusing the first scrap route manufactured more equipment");
+            var pinned = new CraftRequest(request.recipe(), 1, false, false,
+                    CraftRequest.PartialPolicy.EXPLICIT_SAFE, java.util.Map.of("0.0", recycle));
+            var explicit = PlanView.from(catalog, pinned, blocked, List.of(), List.of());
+            helper.assertTrue(explicit.nodes().stream().anyMatch(n -> n.path().equals("0.0") && n.recipes().contains(recycle)),
+                    "default recycling guard suppressed an explicit recipe choice");
+            helper.assertTrue(explicit.operations().isEmpty() && explicit.consumed().isEmpty(),
+                    "explicit sketch fabricated a real recycling operation");
         } finally { PlanningTestSupport.remove(player); }
         helper.succeed();
     }
