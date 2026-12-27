@@ -93,9 +93,16 @@ public final class BookFilterChecks {
         ordered(page, mixed, BAMBOO, OAK);
         require(frame(mixed, STICK).recipe().id().equals(BAMBOO) && frame(mixed, BIRCH).recipe().id().equals(BIRCH),
                 "A merged shortcut crossed product boundaries");
+        put(BLOCK, true);
+        // 跨站择优属于具体成品，不能借给同一轮播组中的其他材质或纯合成配方。
+        // A processing merge is local to one product, even on a button shared with pure crafting routes.
+        var shared = new RecipeBookEntry(List.of(birch, oak, stick, iron));
+        require(shared.leftClick(frame(shared, SMELT)).id().equals(BLOCK)
+                        && shared.leftClick(frame(shared, STICK)).id().equals(STICK)
+                        && shared.leftClick(frame(shared, BIRCH)).id().equals(BIRCH),
+                "A left click borrowed another product's placement policy or material");
         put(STICK, true);
         ordered(page, mixed, STICK, BAMBOO, OAK);
-        put(BLOCK, true);
         ordered(page, iron, BLOCK);
         var furnaceFrame = frame(iron, SMELT);
         require(furnaceFrame.recipe().id().equals(BLOCK) && furnaceFrame.output().getCount() == 9,

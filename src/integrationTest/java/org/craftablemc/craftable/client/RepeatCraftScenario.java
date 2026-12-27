@@ -115,6 +115,11 @@ final class RepeatCraftScenario {
                     && shown.recipe().id().equals(STICK) && shown.output().getCount() == 4
                     && anchor.getTooltipText().stream().anyMatch(l -> l.getString().contains("×4")),
                     "Bamboo frame changed the funded shortcut or advertised its one-stick yield");
+            // 纯合成组保留原版左键。只点击页面取回配方，不让外层组件实际装填。
+            // For a crafting-only group, test the page click without sending the enclosing component's placement.
+            require(page.mouseClicked(anchor.getX() + 5, anchor.getY() + 5, 0, 0, 0, 147, 166)
+                            && page.getLastClickedRecipe() == shown.displayed(),
+                    "Ordinary crafting click incorrectly substituted the shortcut recipe");
             var original = CraftableKeyMappings.CREATE_ONE.getKey();
             try {
                 CraftableKeyMappings.CREATE_ONE.setKey(InputConstants.Type.KEYSYM.getOrCreate(GLFW.GLFW_KEY_K));

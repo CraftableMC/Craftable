@@ -2,6 +2,9 @@ package org.craftablemc.craftable.client.mixin;
 
 import net.minecraft.client.gui.screens.recipebook.RecipeBookPage;
 import net.minecraft.client.gui.screens.recipebook.RecipeButton;
+import net.minecraft.world.item.crafting.RecipeHolder;
+import org.craftablemc.craftable.client.recipebook.RecipeBookBrowser;
+import org.craftablemc.craftable.client.recipebook.RecipeBookEntry;
 import org.craftablemc.craftable.client.recipebook.RecipeBookProjection;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -39,5 +42,16 @@ abstract class RecipeBookPageMixin {
             target = "Lnet/minecraft/client/gui/screens/recipebook/RecipeButton;isOnlyOption()Z"))
     private boolean craftable$skipVanillaAlternatives(RecipeButton button) {
         return RecipeBookProjection.active() || button.isOnlyOption();
+    }
+
+    // 只改左键交给原版页面的配方。轮播仍读原帧，点击时不重新选路。
+    // Redirect only the page's left click. Keep the displayed route intact and never resolve again on input.
+    @Redirect(method = "mouseClicked", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/gui/screens/recipebook/RecipeButton;getRecipe()Lnet/minecraft/world/item/crafting/RecipeHolder;"))
+    private RecipeHolder<?> craftable$leftClick(RecipeButton button) {
+        if (!RecipeBookProjection.active() || !(button.getCollection() instanceof RecipeBookEntry entry))
+            return button.getRecipe();
+        var frame = ((RecipeBookBrowser.Rotation) button).craftable$frame();
+        return frame == null ? null : entry.leftClick(frame);
     }
 }

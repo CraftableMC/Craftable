@@ -2,6 +2,9 @@ package org.craftablemc.craftable.client;
 
 import static org.craftablemc.craftable.client.RecipeChoiceChecks.read;
 
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
+import io.netty.channel.ChannelPromise;
 import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
@@ -17,7 +20,9 @@ import net.minecraft.client.gui.screens.recipebook.RecipeCollection;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
+import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateRecipesPacket;
+import net.minecraft.network.protocol.game.ServerboundPlaceRecipePacket;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.inventory.RecipeBookType;
 import net.minecraft.world.item.Item;
@@ -48,6 +53,7 @@ import org.craftablemc.craftable.config.ConfigSettings;
 import org.craftablemc.craftable.config.CraftableServerConfig;
 import org.craftablemc.craftable.execution.CraftingService;
 import org.craftablemc.craftable.network.CraftingDetailPayloads;
+import org.craftablemc.craftable.network.CreateRecipeRequestPayload;
 import org.craftablemc.craftable.network.FurnaceProgressPayload;
 import org.craftablemc.craftable.planner.CraftRequest;
 import org.craftablemc.craftable.planner.PlanView;
@@ -64,14 +70,45 @@ final class FurnaceProgressScenario {
         REOPEN_CHOICES, REMOVE_STATIONS, BACK_TO_GRAPH, STONE_ROOT, STONE_CHOICES, STONE_TAB, STONE_REFRESH, STONE_SUPPLIED,
         STONE_WITHOUT_FUEL, STONE_EMPTY,
         RELOAD_ROOT, RELOAD_CHOICES, CHANGE_ORE, RELOADED,
-        REQUEST, RUNNING, CLOSED, REOPEN, AMBIENT, WORKTABLE, DELIVERY, CAMPFIRE_OPEN, CAMPFIRE_BROWSE, CAMPFIRE_DELIVERY, DONE }
+        REQUEST, RUNNING, CLOSED, REOPEN, AMBIENT, WORKTABLE, DELIVERY, CAMPFIRE_OPEN, CAMPFIRE_BROWSE, CAMPFIRE_DELIVERY,
+        BLOCK_FRAME, BLOCK_GHOST, DONE }
     private static final BlockPos TABLE = new BlockPos(2, -60, 0), CHEST = new BlockPos(1, -60, 1), FURNACE = new BlockPos(3, -60, 1);
     private static final BlockPos BLAST_FURNACE = FURNACE.east(), SMOKER = FURNACE.south(), CAMPFIRE = FURNACE.east().south();
+    private static final ResourceLocation BLOCK = ResourceLocation.withDefaultNamespace("iron_ingot_from_iron_block");
     private static final ResourceLocation SMELT = ResourceLocation.withDefaultNamespace("iron_ingot_from_smelting_raw_iron");
     private static final ResourceLocation BLAST = ResourceLocation.withDefaultNamespace("iron_ingot_from_blasting_raw_iron");
     private static final ResourceLocation COOK_AT_CAMPFIRE = ResourceLocation.withDefaultNamespace("cooked_beef_from_campfire_cooking");
     private Phase phase = Phase.SETUP;
-    private boolean sawDecompression;
+    private ClickPackets clickPackets;
+
+    // 旁路记录发出的包，保留原版装填和模组制作请求的区别。
+    // Observe actual outbound packets without changing placement, preview or execution.
+    private static final class ClickPackets extends ChannelOutboundHandlerAdapter {
+        volatile int executions, placements;
+        volatile ResourceLocation placed;
+
+        @Override public void write(ChannelHandlerContext ctx, Object packet, ChannelPromise promise) throws Exception {
+            if (packet instanceof ServerboundPlaceRecipePacket place) {
+                placed = place.getRecipe();
+                placements++;
+            } else if (packet instanceof ServerboundCustomPayloadPacket custom
+                    && (custom.payload() instanceof CreateRecipeRequestPayload
+                        || custom.payload() instanceof CraftingDetailPayloads.ConfirmRequest)) executions++;
+            super.write(ctx, packet, promise);
+        }
+    }
+
+    private void watchClick(Minecraft mc) {
+        clickPackets = new ClickPackets();
+        mc.getConnection().getConnection().channel().pipeline().addBefore("packet_handler", "iron_click", clickPackets);
+    }
+
+    private void stopWatching(Minecraft mc) {
+        if (clickPackets == null) return;
+        if (mc.getConnection() != null) mc.getConnection().getConnection().channel().pipeline().remove(clickPackets);
+        clickPackets = null;
+    }
+
     private int age, frames, closedElapsed, renderedWorkstations;
     private Screen renderedScreen;
     private boolean queueObserved, deliveryObserved;
@@ -186,31 +223,22 @@ final class FurnaceProgressScenario {
                 if (frames < 2) return false;
                 var button = routeButton(mc, SMELT);
                 require(button != null && button.getRecipe() != null, "Merged iron ingot button disappeared");
-                // 左键跟随原版当前做法。先看铁块分解的 9 个产出，再切到熔炉，C 始终只选可行的熔炼。
-                // Left click follows the vanilla frame. Check the nine-ingot route before smelting. C stays funded.
+                // 锁定真实画出的铁块帧后直接点击，避免切回熔炼帧掩盖左键和快捷键的分歧。
+                // Click the rendered block frame directly. Switching back to smelting would mask a mismatch with C.
                 if (ClientRecipeStatusStore.reason(SMELT) != CraftingResultCode.CREATED) return false;
                 var rotation = (RecipeBookBrowser.Rotation) button;
                 var frame = rotation.craftable$frame();
                 if (frame == null) return false;
                 require(!button.isOnlyOption() && frame.recipe().id().equals(SMELT)
                         && frame.output().getCount() == 1, "Iron rotation switched the shortcut or its yield");
-                if (!sawDecompression) {
-                    var block = ResourceLocation.withDefaultNamespace("iron_ingot_from_iron_block");
-                    if (!frame.displayed().id().equals(block)) {
-                        rotation.craftable$show(block);
-                        return false;
-                    }
-                    require(button.getRecipe().value().getResultItem(mc.level.registryAccess()).getCount() == 9,
-                            "Iron block frame did not return its nine-ingot route");
-                    sawDecompression = true;
-                    shot(mc, "recipe-block");
-                    rotation.craftable$show(SMELT);
+                if (!frame.displayed().id().equals(BLOCK)) {
+                    rotation.craftable$show(BLOCK);
                     return false;
                 }
-                if (!button.getRecipe().id().equals(SMELT)) {
-                    rotation.craftable$show(SMELT);
-                    return false;
-                }
+                require(button.getRecipe().id().equals(BLOCK)
+                                && button.getRecipe().value().getResultItem(mc.level.registryAccess()).getCount() == 9,
+                        "Iron block frame did not return its nine-ingot route");
+                shot(mc, "recipe-block");
                 var book = RecipeBookProjection.component(mc.screen);
                 var page = ((RecipeBookComponentAccessor) book).craftable$getRecipeBookPage();
                 // 多路线按钮以前会打开小窗并截获下一次点击。先走真实右键，再检查炉类左键。
@@ -225,9 +253,19 @@ final class FurnaceProgressScenario {
                         && book.mouseClicked(button.getX() + 5, button.getY() + 5, 1), "Could not toggle iron favorite twice");
                 require(!vanillaPopup(page).isVisible() && !CraftingPlanOverlay.active(),
                         "Enhanced recipe book right click opened a route popup or details");
+                require(frame == rotation.craftable$frame() && frame.displayed().id().equals(BLOCK)
+                                && RecipeButtonTargetResolver.preferredRecipe(button) == frame.recipe(),
+                        "The block frame changed before the direct click");
+                watchClick(mc);
                 require(book.mouseClicked(button.getX() + 5, button.getY() + 5, 0), "Furnace root left click was not routed");
-                require(page.getLastClickedRecipe() != null && page.getLastClickedRecipe().id().equals(SMELT),
-                        "Left click did not follow the displayed furnace route");
+                var clicked = page.getLastClickedRecipe();
+                var rootRecipe = CraftingPlanOverlay.active()
+                        ? ((CraftRequest) read(CraftingPlanOverlay.class, activeOverlay(), "intent")).recipe() : null;
+                Craftable.LOGGER.warn("IRON_CLICK displayed={} preferred={} clicked={} root={}", frame.displayed().id(),
+                        frame.recipe().id(), clicked == null ? null : clicked.id(), rootRecipe);
+                require(clicked != null && clicked.id().equals(frame.recipe().id())
+                                && SMELT.equals(rootRecipe),
+                        "Iron block frame did not open the funded smelting route");
                 require(CraftingPlanOverlay.active() && !vanillaPopup(page).isVisible(),
                         "Furnace left click did not open details without the native popup");
                 next(Phase.LEFT_CLICK);
@@ -240,6 +278,10 @@ final class FurnaceProgressScenario {
                         "Furnace root left click consumed inputs or started processing");
                 for (int slot = 0; slot < 5; slot++) require(mc.player.inventoryMenu.getSlot(slot).getItem().isEmpty(),
                         "Furnace left click placed cooking ingredients into a crafting slot");
+                require(clickPackets.placements == 0 && clickPackets.executions == 0
+                                && InventoryClientSmoke.ghostRecipe(RecipeBookProjection.component(mc.screen)).getRecipe() == null,
+                        "The smelting click requested placement, installed a ghost or sent a craft request");
+                stopWatching(mc);
                 require(renderedWorkstations == WorkstationCapability.FURNACE.bit(),
                         "Furnace-only graph rendered incorrect nearby station availability: " + renderedWorkstations);
                 // 从真实根节点进入选配方。两条炉路线使用同一种原料，仍有不同配方 ID。
@@ -882,7 +924,63 @@ final class FurnaceProgressScenario {
                 require(progress == null, "Instant campfire request published timed processing status");
                 if (mc.player.getInventory().countItem(Items.COOKED_BEEF) != 1) return false;
                 require(mc.player.getInventory().countItem(Items.BEEF) == 0, "Campfire recipe did not consume the raw beef");
+                // 铁块只在箱中，增强预览能做，原版 2×2 只能返回已解锁的铁块分解虚影。
+                // Chest-only iron funds the enhanced preview, but vanilla placement must return a 2x2 ghost.
+                var owner = mc.player.getUUID();
+                mc.getSingleplayerServer().submit(() -> {
+                    var player = mc.getSingleplayerServer().getPlayerList().getPlayer(owner);
+                    var level = player.serverLevel();
+                    ((ChestBlockEntity) level.getBlockEntity(CHEST)).setItem(0, new ItemStack(Items.IRON_BLOCK));
+                    player.awardRecipes(List.of(level.getRecipeManager().byKey(BLOCK).orElseThrow()));
+                }).join();
+                var book = RecipeBookProjection.component(mc.screen);
+                if (!book.isVisible()) book.toggleVisibility();
+                ((RecipeBookComponentAccessor) book).craftable$getSearchBox().setValue(Items.IRON_INGOT.getDescription().getString());
+                book.recipesUpdated();
+                ClientBrowsePlanner.requestRefresh();
+                next(Phase.BLOCK_FRAME);
+            }
+            case BLOCK_FRAME -> {
+                if (frames < 2 || !ClientBrowsePlanner.ready() || !InventoryClientSmoke.bookFrameCurrent()
+                        || ClientRecipeStatusStore.reason(BLOCK) != CraftingResultCode.CREATED) return false;
+                var button = routeButton(mc, BLOCK);
+                require(button != null && !button.isOnlyOption(), "Reverse click needs the unfiltered iron routes");
+                var rotation = (RecipeBookBrowser.Rotation) button;
+                var frame = rotation.craftable$frame();
+                if (frame == null || !frame.displayed().id().equals(SMELT)) {
+                    rotation.craftable$show(SMELT);
+                    return false;
+                }
+                require(button.getRecipe() == frame.displayed() && frame.recipe().id().equals(BLOCK)
+                                && frame.output().getCount() == 9 && mc.player.getRecipeBook().contains(frame.recipe())
+                                && frame.recipe().value().canCraftInDimensions(2, 2),
+                        "Smelting frame did not prefer the unlocked block recipe");
+                var book = RecipeBookProjection.component(mc.screen);
+                var page = ((RecipeBookComponentAccessor) book).craftable$getRecipeBookPage();
+                watchClick(mc);
+                require(book.mouseClicked(button.getX() + 5, button.getY() + 5, 0)
+                                && page.getLastClickedRecipe() == frame.recipe() && !CraftingPlanOverlay.active(),
+                        "The smelting frame did not route to vanilla placement");
+                Craftable.LOGGER.warn("IRON_CLICK displayed={} preferred={} clicked={} root=none", frame.displayed().id(),
+                        frame.recipe().id(), page.getLastClickedRecipe().id());
+                next(Phase.BLOCK_GHOST);
+            }
+            case BLOCK_GHOST -> {
+                var ghost = InventoryClientSmoke.ghostRecipe(RecipeBookProjection.component(mc.screen));
+                if (ghost.getRecipe() == null || frames < 2) return false;
+                require(BLOCK.equals(ghost.getRecipe().id()) && ghost.size() == 2 && !CraftingPlanOverlay.active()
+                                && clickPackets.placements == 1 && BLOCK.equals(clickPackets.placed) && clickPackets.executions == 0
+                                && progress == null && mc.player.getInventory().countItem(Items.IRON_INGOT) == 0,
+                        "Expected one vanilla block ghost and no execution");
+                stopWatching(mc);
+                mc.getSingleplayerServer().submit(() -> {
+                    var chest = (ChestBlockEntity) mc.getSingleplayerServer().overworld().getBlockEntity(CHEST);
+                    require(chest.countItem(Items.IRON_BLOCK) == 1, "Ghost consumed the chest block");
+                    chest.clearContent();
+                }).join();
+                shot(mc, "block-ghost");
                 close();
+                Craftable.LOGGER.warn("IRON_CLICK PASS smelting=details block=ghost executions=0");
                 Craftable.LOGGER.warn("FURNACE_PROGRESS PASS realRequest=true realStatus=true closedProgress=true menus=2x2/temporary3x3/worktable delivery=1 raw=0 coal=0 status=NONE campfireRecipeGrouping=true campfireDelivery=1");
                 next(Phase.DONE);
                 return true;
@@ -935,6 +1033,7 @@ final class FurnaceProgressScenario {
 
     void close() {
         var mc = Minecraft.getInstance();
+        stopWatching(mc);
         restoreCompression(mc);
         if (savedScale >= 0) {
             mc.options.guiScale().set(savedScale);

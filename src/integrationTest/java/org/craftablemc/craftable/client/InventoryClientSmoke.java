@@ -625,7 +625,7 @@ public final class InventoryClientSmoke {
         require(button.getRecipe() != null && button.getRecipe().id().equals(DIAMOND_SWORD), "Diamond sword recipe was not visible");
         return button;
     }
-    private static GhostRecipe ghostRecipe(RecipeBookComponent book) throws ReflectiveOperationException {
+    static GhostRecipe ghostRecipe(RecipeBookComponent book) throws ReflectiveOperationException {
         var field = RecipeBookComponent.class.getDeclaredField("ghostRecipe");
         field.setAccessible(true);
         return (GhostRecipe) field.get(book);

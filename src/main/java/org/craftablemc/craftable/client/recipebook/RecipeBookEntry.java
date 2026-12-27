@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.client.gui.screens.recipebook.RecipeCollection;
+import net.minecraft.world.item.crafting.CraftingRecipe;
 import net.minecraft.world.item.crafting.RecipeHolder;
 
 /** 原版按做法轮播。每个精确成品独立选路，不能随同一物品的轮播帧改变用料。
@@ -13,6 +14,7 @@ public final class RecipeBookEntry extends RecipeCollection {
     final RecipeCollection group;
     final List<RecipeBookEntry> members;
     private final Map<RecipeHolder<?>, RecipeBookEntry> products;
+    private final boolean mergedProcessing;
     private long revision = -1;
     private RecipeButtonTargetResolver.Choice choice;
     private boolean hasReadyVariant;
@@ -23,6 +25,10 @@ public final class RecipeBookEntry extends RecipeCollection {
         this.group = group;
         members = List.of(this);
         products = Map.of();
+        // M5 的左键例外只适用于跨原版集合合并的加工产物。纯合成组仍按当前帧填格。
+        // Only processing routes merged across vanilla collections share C's choice. Pure crafting follows the frame.
+        mergedProcessing = recipes.size() > 1 && recipes.stream().anyMatch(r -> !(r.value() instanceof CraftingRecipe))
+                && !group.getRecipes().containsAll(recipes);
     }
 
     RecipeBookEntry(List<RecipeBookEntry> members) {
@@ -34,6 +40,7 @@ public final class RecipeBookEntry extends RecipeCollection {
         group = members.getFirst().group;
         this.members = List.copyOf(members);
         products = routes;
+        mergedProcessing = false;
     }
 
     // 按原版组内顺序取交集，再追加其他工作站的做法。不能把已被搜索或收藏排除的材质带回来。
@@ -106,9 +113,17 @@ public final class RecipeBookEntry extends RecipeCollection {
         }
     }
 
+    private RecipeBookEntry productOf(RecipeHolder<?> displayed) {
+        return products.isEmpty() ? this : products.get(displayed);
+    }
+
+    public RecipeHolder<?> leftClick(RecipeButtonPresentation frame) {
+        return productOf(frame.displayed()).mergedProcessing ? frame.recipe() : frame.displayed();
+    }
+
     public RecipeButtonPresentation presentation(RecipeHolder<?> displayed) {
         refresh();
-        var product = products.isEmpty() ? this : products.get(displayed);
+        var product = productOf(displayed);
         var routes = product.getRecipes();
         var target = routes.get(product.choice.index());
         return RecipeButtonPresentation.of(displayed, target, target.value().getResultItem(registryAccess()),
