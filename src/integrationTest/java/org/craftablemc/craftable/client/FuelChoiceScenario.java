@@ -33,8 +33,8 @@ import org.craftablemc.craftable.workstation.WorkstationCapability;
 /** 同一扇背包内从无燃料走到手选并实扣，替代燃料始终留在旁边，防止回退到自动时测试仍绿。
  * Edit a live draft from a missing fuel to a real debit. Leave another fuel available to expose silent fallback. */
 final class FuelChoiceScenario {
-    private enum Phase { SETUP, OPEN, FLAME, NO_STOCK, SHORTAGE, STOCKED, HOVER, HOT, PICK_PLANKS,
-        PLANKS, PLANK_MAX, REMOVED, RESTORED, CANCEL_OTHER, AUTO, MANUAL, CONFIRM, DELIVERY }
+    private enum Phase { SETUP, OPEN, FLAME, NO_STOCK, SHORTAGE, STOCKED, HOVER, HOT, PICK_PLANKS, FILTERED,
+        PLANKS, PLANK_MAX, REOPEN_FILTER, REMOVED, RESTORED, CANCEL_OTHER, AUTO, MANUAL, CONFIRM, DELIVERY }
     private static final BlockPos FURNACE = new BlockPos(3, -60, 1);
     private static final ResourceLocation SMELT = ResourceLocation.withDefaultNamespace("iron_ingot_from_smelting_raw_iron");
 
@@ -84,7 +84,7 @@ final class FuelChoiceScenario {
             if (CraftingPlanOverlay.active()) key(GLFW_KEY_ESCAPE, 0);
             mc.getSingleplayerServer().submit(() -> mc.getSingleplayerServer().overworld()
                     .setBlockAndUpdate(FURNACE, Blocks.AIR.defaultBlockState())).join();
-            Craftable.LOGGER.warn("FUEL_CHOICE PASS flame, shortcut, slot, shortage, resupply, cancel, auto, selected coal paid");
+            Craftable.LOGGER.warn("FUEL_CHOICE PASS flame, shortcut, slot, stock filter, lease loss, shortage, resupply, cancel, auto, selected coal paid");
             return true;
         }
 
@@ -111,9 +111,22 @@ final class FuelChoiceScenario {
             }
             case NO_STOCK -> {
                 var picker = page.fuelPicker();
-                require(picker != null && picker.nextBounds() != null, "Flame failed to open a pageable fuel list");
+                require(picker != null && !picker.stockedOnly() && picker.nextBounds() != null,
+                        "Flame failed to open an unfiltered, pageable fuel list");
                 key(GLFW_KEY_PAGE_DOWN, 0);
                 require(picker.bounds(Items.COAL) == null, "Page Down did not move past the first fuels");
+                // 翻页后过滤到仅剩「自动」，必须能用键盘恢复完整列表，旧页号不能变成空白页。
+                // Filter a later page down to Auto alone, then recover the full list from the keyboard.
+                key(GLFW_KEY_TAB, 0);
+                key(GLFW_KEY_SPACE, 0);
+                require(picker.stockedOnly() && picker.bounds(null) != null && picker.bounds(Items.COAL) == null
+                                && picker.nextBounds() == null && !page.currentOnly() && page.fuelPicker() == picker
+                                && request.equals(field(overlay, "intent")),
+                        "Empty stock filter lost Auto, changed the method, or affected the environment filter");
+                key(GLFW_KEY_SPACE, 0);
+                require(!picker.stockedOnly() && picker.nextBounds() != null && picker.bounds(Items.COAL) != null,
+                        "Removing the fuel filter did not recover the first page");
+                key(GLFW_KEY_PAGE_DOWN, 0);
                 key(GLFW_KEY_PAGE_UP, 0);
                 // 煤炭并不在库存里，也必须可以主动选它。 / Absent coal must remain selectable.
                 press(picker.bounds(Items.COAL));
@@ -155,6 +168,18 @@ final class FuelChoiceScenario {
                 require(picker != null && picker.bounds(Items.COAL) != null && picker.bounds(Items.OAK_PLANKS) != null,
                         "Stocked fuels not on the first page after the shortcut");
                 capture(mc, "picker");
+                press(page.filterBounds());
+                require(picker.stockedOnly() && !page.currentOnly() && picker.bounds(Items.STICK) == null
+                                && picker.bounds(Items.OAK_PLANKS) != null && picker.bounds(Items.COAL) != null
+                                && picker.nextBounds() == null && request.equals(field(overlay, "intent")),
+                        "Stock filter replaced a live fuel choice or admitted an absent fuel");
+                var filter = page.filterBounds();
+                point(filter.left() + 5, filter.top() + 5);
+                next(Phase.FILTERED);
+            }
+            case FILTERED -> {
+                var picker = page.fuelPicker();
+                capture(mc, "filtered");
                 press(picker.bounds(Items.OAK_PLANKS));
                 next(Phase.PLANKS);
             }
@@ -172,7 +197,19 @@ final class FuelChoiceScenario {
                 if (!maximumReady(overlay, 1)) return false;
                 checkFuel(request, view, Items.OAK_PLANKS);
                 clickNode(Items.IRON_INGOT);
+                next(Phase.REOPEN_FILTER);
+            }
+            case REOPEN_FILTER -> {
+                press(fuelSlot(page, SMELT));
+                var picker = page.fuelPicker();
+                require(picker != null && picker.stockedOnly() && !page.currentOnly() && picker.nextBounds() == null,
+                        "Reopening the fuel picker lost its independent filter");
                 restock(mc, false);
+                // 强制刷新后立即取旁白，不能等续租成功以后才检查「库存未知」。
+                // Observe narration before renewal so stale quantities cannot pass as known stock.
+                require(picker.narration().contains(CraftingPlanOverlay.text("fuel_pending"))
+                                && picker.nextBounds() != null && picker.bounds(Items.STICK) != null,
+                        "Invalid lease hid possible fuels or reported a stale amount");
                 next(Phase.REMOVED);
             }
             case REMOVED -> {
@@ -180,12 +217,15 @@ final class FuelChoiceScenario {
                         "Alternative coal must be present during the refusal");
                 checkShortage(request, view, Items.OAK_PLANKS);
                 require(pattern(page).selectedFuel() == Items.OAK_PLANKS, "Stock removal cleared the displayed fuel");
+                checkFilteredPin(page, 0);
                 capture(mc, "shortage");
                 restock(mc, true);
                 next(Phase.RESTORED);
             }
             case RESTORED -> {
                 checkFuel(request, view, Items.OAK_PLANKS);
+                checkFilteredPin(page, 1);
+                key(GLFW_KEY_ESCAPE, 0);
                 var ore = page.cards().stream().filter(c -> c.station() == WorkstationCapability.FURNACE
                         && c.pattern().input(0, 0, 0).is(Items.IRON_ORE)).findFirst().orElseThrow();
                 press(fuelSlot(page, ore.candidate().recipe()));
@@ -196,6 +236,9 @@ final class FuelChoiceScenario {
                 require(page.fuelPicker() != null && !SMELT.equals(page.fuelPicker().recipe()),
                         "Clicking another recipe's fuel selected the row or opened the wrong picker");
                 capture(mc, "other");
+                press(page.filterBounds());
+                require(!page.fuelPicker().stockedOnly() && page.fuelPicker().nextBounds() != null,
+                        "Filtering a different recipe did not preserve independent browsing");
                 key(GLFW_KEY_ESCAPE, 0);
                 require(page.visible && page.fuelPicker() == null && request.equals(field(overlay, "intent")),
                         "Cancel promoted an unselected method or changed its input");
@@ -235,6 +278,16 @@ final class FuelChoiceScenario {
             default -> throw new AssertionError(phase);
         }
         return false;
+    }
+
+    private static void checkFilteredPin(RecipeChoicePage page, int planks) {
+        var picker = page.fuelPicker();
+        require(picker != null && picker.stockedOnly() && picker.nextBounds() == null && picker.bounds(null) != null
+                        && picker.bounds(Items.OAK_PLANKS) != null && picker.bounds(Items.COAL) != null
+                        && picker.bounds(Items.STICK) == null
+                        && picker.narration().contains(CraftingPlanOverlay.text("fuel_stock", planks))
+                        && picker.narration().contains(CraftingPlanOverlay.text("fuel_current")),
+                "Refresh lost the selected plank, focus or actual stock count: " + planks);
     }
 
     private static boolean maximumReady(CraftingPlanOverlay overlay, int expected) throws Exception {

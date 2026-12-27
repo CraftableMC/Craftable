@@ -51,7 +51,7 @@ final class RecipeChoicePage extends AbstractWidget {
     private boolean placed, moving, mixed, partlyOutside;
     private int counterWidth, rowHeight, rowGap;
     private int offsetX, offsetY;
-    private boolean currentOnly, truncated, loaded, refreshing;
+    private boolean currentOnly, stockedOnly, truncated, loaded, refreshing;
     @Nullable private WorkstationCapability category;
     private int screenWidth, screenHeight, hidden, capacity, focus;
     // -1 是当前配方，标签之后依次为自动和筛选。 / -1 targets a recipe. Auto and filter follow the tabs.
@@ -136,7 +136,7 @@ final class RecipeChoicePage extends AbstractWidget {
         for (var card : candidates) card.selectFuel(selectedFuel.apply(card.candidate().recipe()));
         if (!loaded || refreshing) return;
         if (picker != null) {
-            if (candidates.stream().noneMatch(card -> picker.matches(card, selected(card.candidate().recipe())))) picker = null;
+            if (candidates.stream().noneMatch(card -> picker.matches(card, selected(card.candidate().recipe())))) backFromFuel();
             else picker.refreshStock(batches(picker.recipe()));
         }
         if (pendingFuel == null) return;
@@ -151,13 +151,14 @@ final class RecipeChoicePage extends AbstractWidget {
         if (card.pattern() == null || !card.pattern().selectableFuel()
                 || card.candidate().rejection() == CraftingResultCode.UNSUPPORTED_RECIPE) return;
         var id = card.candidate().recipe();
-        picker = new RecipeFuelPicker(card, selected(id), batches(id), applyFuel);
-        picker.position(viewport, bodyBounds());
+        picker = new RecipeFuelPicker(card, selected(id), batches(id), stockedOnly, applyFuel);
+        picker.position(viewport, bodyBounds(), filter);
         moving = false;
     }
 
     boolean backFromFuel() {
         boolean active = pendingFuel != null || picker != null;
+        if (picker != null) stockedOnly = picker.stockedOnly();
         pendingFuel = null;
         picker = null;
         if (active) {
@@ -281,7 +282,7 @@ final class RecipeChoicePage extends AbstractWidget {
         reset = new ScreenRectangle(filter.left() - 24, top + 4, 20, 20);
         viewport = new ScreenRectangle(getX() + INSET, top + HEADER, width - 2 * INSET,
                 getBottom() - INSET - top - HEADER);
-        if (picker != null) picker.position(viewport, bodyBounds());
+        if (picker != null) picker.position(viewport, bodyBounds(), filter);
     }
 
     ScreenRectangle bodyBounds() {
@@ -408,7 +409,7 @@ final class RecipeChoicePage extends AbstractWidget {
 
     @Override public void onClick(double x, double y, int button) {
         navigating = false;
-        boolean control = picker != null ? picker.pager(x, y) : inside(reset, x, y) || inside(filter, x, y)
+        boolean control = picker != null ? inside(filter, x, y) || picker.pager(x, y) : inside(reset, x, y) || inside(filter, x, y)
                 || inside(previousBounds(), x, y) || inside(nextBounds(), x, y);
         moving = !control && inside(bodyBounds(), x, y) && y < viewport.top();
         for (int i = 2; i < 4; i++) moving |= inside(gripBounds(i), x, y);
@@ -569,6 +570,11 @@ final class RecipeChoicePage extends AbstractWidget {
         if (!enabled) g.fill(x, y, x + 8, y + 11, station ? 0xb38b8b8b : 0x99c6c6c6);
     }
 
+    static void drawFilter(GuiGraphics g, ScreenRectangle box, boolean enabled, boolean highlight) {
+        String sprite = "recipe_book/filter_" + (enabled ? "enabled" : "disabled") + (highlight ? "_highlighted" : "");
+        g.blitSprite(ResourceLocation.withDefaultNamespace(sprite), box.left(), box.top(), box.width(), box.height());
+    }
+
     private void drawPager(GuiGraphics g, int mx, int my) {
         if (stationPreviousBounds() != null) {
             drawArrow(g, stationPreviousBounds(), -1, tabs.canScroll(-1), true, mx, my);
@@ -616,8 +622,7 @@ final class RecipeChoicePage extends AbstractWidget {
             if (i == tabs.size()) {
                 CraftingPlanOverlay.drawRefresh(g, box.left(), box.top(), highlight, true, false);
             } else if (i > tabs.size()) {
-                String sprite = "recipe_book/filter_" + (currentOnly ? "enabled" : "disabled") + (highlight ? "_highlighted" : "");
-                g.blitSprite(ResourceLocation.withDefaultNamespace(sprite), box.left(), box.top(), box.width(), box.height());
+                drawFilter(g, box, currentOnly, highlight);
             } else tabs.icon(g, i, box, tabs.station(i) == category, keyboard && highlight);
             if (highlight) {
                 tooltip = headerTooltip(i);
