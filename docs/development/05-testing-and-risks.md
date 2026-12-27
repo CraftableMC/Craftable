@@ -6,7 +6,7 @@
 
 Pre-M5 的步数配置、规则同步、原版式设置与服务端部分合成白名单均已实现。规则见[实施说明](16-pre-m5-transition.md)，构建、失败记录和实玩覆盖范围见[验收记录](18-pre-m5-acceptance.md)。阶段收尾时发现的行为问题和受控反例见[代码质量审计](17-production-behavior-audit.md)。
 
-M5 的工作站、燃料、计时订单和物品链见[实施说明](19-m5-implementation-plan.md)。回归时要分开看正常浏览、服务端备用预览和最后一次提交。各版实际运行的组和未复测项目见[验收记录](20-m5-acceptance.md)。
+M5 的工作站、燃料、计时订单和物品链见[实施说明](19-m5-implementation-plan.md)。回归时要分开看正常浏览、服务端备用预览和最后一次提交。抢最后一台空炉用 M06，抢全服最后一个订单名额用 [M07](20-m5-acceptance.md#last-order)。受控测试覆盖到哪一步见[验收记录](20-m5-acceptance.md#order-preview)。
 
 ### 1.1 纯单元测试
 

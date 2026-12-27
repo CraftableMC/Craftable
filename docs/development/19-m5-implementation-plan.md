@@ -2,7 +2,7 @@
 
 - 目标版本：Minecraft 1.21.1 / NeoForge 21.1.235。
 - 前置阶段：M4、Pre-M5 已完成。
-- 状态：M5 收尾中，当前协议 23。各版结果及待测项见 [M5 验收记录](20-m5-acceptance.md#closure)。
+- 状态：M5 已完成，收尾时使用协议 23。各版验证结果见 [M5 验收记录](20-m5-acceptance.md#closure)，以后按改动范围选用[游玩清单](20-m5-acceptance.md#scenarios)。
 
 <a id="scope"></a>
 ## 1. 本阶段范围

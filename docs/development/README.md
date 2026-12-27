@@ -34,17 +34,15 @@
 | [05 测试与风险](05-testing-and-risks.md) | 测试策略、风险分类和后续规模观测；实际入口仍在 tests/。 |
 | [14 M4 实施说明](14-m4-implementation.md) | 有界递归、数量/部分意图、唯一事务、共享知识、客户端浏览和完整见证；按最终职责阅读，旧参数不替代 Pre-M5。 |
 
-## 当前计划与阶段收尾
+## 当前计划
 
-Pre-M5 于 2026-10-28 结束。M5 正在收尾。原版工作站已接入物品链，可以逐步换做法、指定燃料，也可以在不同工位同时加工。首轮发现的问题、复测结果及待测项见 [M5 验收记录](20-m5-acceptance.md#manual)。
+M5 已完成。原版工作站已接入物品链，可以逐步换做法、指定燃料，也可以在不同工位同时加工。实际游玩和自动回归见 [M5 验收记录](20-m5-acceptance.md#closure)，以后改到相关功能时可以按[游玩清单](20-m5-acceptance.md#scenarios)复测。
 
 第一阶段覆盖 M0–M8。[M6 统一生产模型与智能规划](01-roadmap.md#m6)和 [M7 统一接入规范与原版扩展](01-roadmap.md#m7) 可并行推进。M7 负责公开存储、工作站与世界交互、配方三套 API。[M8](01-roadmap.md#m8) 统一配方书体验，完成第一阶段验收后进入首次 Beta 发布准备。第二阶段从 [M9 安全撤销与历史](01-roadmap.md#m9) 开始，[M10](01-roadmap.md#m10) 面向具体第三方模组做兼容与体验扩展。
 
 | 资料 | 当前用途 |
 | --- | --- |
 | [01 实施路线图](01-roadmap.md) | 当前实施顺序、已完成阶段和后续范围。 |
-| [19 M5 实施说明](19-m5-implementation-plan.md) | 静态配方预热、原版工作站、燃料、计时订单、确定性自产和物品链。 |
-| [20 M5 验收与测试记录](20-m5-acceptance.md) | [实际游玩](20-m5-acceptance.md#manual)、[各版自动回归](20-m5-acceptance.md#automated)、问题与修正、[游玩清单](20-m5-acceptance.md#scenarios)。 |
 | [21 配方与生产规划模型](21-production-planning-model.md) | M6 与 M7 共用的模型草案、三套 API 的职责、反例与验证方法。模型能表达的情况仍需逐项验证游戏行为。 |
 | [17 代码质量审计](17-production-behavior-audit.md) | Pre-M5 收尾时的行为链审计、等价清理、独立缺陷和针对性验证。 |
 
@@ -60,6 +58,7 @@ Pre-M5 于 2026-10-28 结束。M5 正在收尾。原版工作站已接入物品�
 | M3 原版配方书与菜单 | [12 实施计划](12-m3-implementation-plan.md) | [13 验收报告](13-m3-acceptance.md) |
 | M4 有界规划与整链事务 | [14 实施说明](14-m4-implementation.md) | [15 验收记录](15-m4-acceptance.md) |
 | Pre-M5 设置与体验调整 | [16 实施说明](16-pre-m5-transition.md) | [18 验收记录](18-pre-m5-acceptance.md) |
+| M5 原版工作站与静态配方预热 | [19 实施说明](19-m5-implementation-plan.md) | [20 验收记录](20-m5-acceptance.md) · [游玩清单](20-m5-acceptance.md#scenarios) |
 
 ## 架构决策记录（ADR）
 
