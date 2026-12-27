@@ -1,14 +1,13 @@
 package org.craftablemc.craftable.execution;
 
+import static org.craftablemc.craftable.execution.FurnaceJobTestSupport.*;
+
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.HolderLookup;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
-import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Container;
@@ -21,7 +20,6 @@ import net.minecraft.world.level.block.CampfireBlock;
 import net.minecraft.world.level.block.entity.BrewingStandBlockEntity;
 import net.minecraft.world.level.block.entity.CampfireBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.saveddata.SavedData;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import net.neoforged.neoforge.common.NeoForge;
@@ -40,7 +38,7 @@ import org.craftablemc.craftable.workstation.WorkstationEndpoint;
 @GameTestHolder(Craftable.MOD_ID)
 @PrefixGameTestTemplate(false)
 public final class FurnaceJobsGameTests {
-    private static final String EMPTY = "bastion/mobs/empty", DATA_ID = "craftable_furnace_jobs";
+    private static final String EMPTY = "bastion/mobs/empty";
 
     private FurnaceJobsGameTests() {}
 
@@ -91,7 +89,7 @@ public final class FurnaceJobsGameTests {
             var work = List.of(new FurnaceJobs.Work(position, WorkstationCapability.FURNACE, 3));
             helper.assertTrue(FurnaceJobs.start(player, work, List.of(new ItemStack(Items.RAW_IRON)),
                     List.of(new ItemStack(Items.SNOWBALL, 64)), List.of(), List.of()), "funded order rejected");
-            helper.assertTrue(!FurnaceJobs.canStart(player, work), "one owner could publish two orders");
+            helper.assertTrue(!FurnaceJobs.canStart(player, work), "the same furnace accepted a second order");
             var furnace = (Container) helper.getLevel().getBlockEntity(position);
             furnace.setItem(0, new ItemStack(Items.COBBLESTONE));
             player.closeContainer();
@@ -102,13 +100,13 @@ public final class FurnaceJobsGameTests {
                     .getList("Delivery", Tag.TAG_COMPOUND).size(), 4, "max-16 output was not split into legal stacks");
             reload(player, serialized);
             helper.runAtTickTime(5, () -> check(player, () -> {
-                helper.assertValueEqual((int) field(job(player), "elapsed"), 0, "native busy furnace advanced attached order");
+                helper.assertValueEqual(job(player).getInt("Elapsed"), 0, "native busy furnace advanced attached order");
                 helper.assertValueEqual(furnace.getItem(0).getCount(), 1, "attached order changed vanilla input slot");
                 furnace.setItem(0, ItemStack.EMPTY);
                 player.setGameMode(net.minecraft.world.level.GameType.CREATIVE);
             }));
             helper.runAtTickTime(12, () -> check(player, () -> {
-                helper.assertValueEqual((int) field(job(player), "elapsed"), 3, "eligible ticks did not complete order");
+                helper.assertValueEqual(job(player).getInt("Elapsed"), 3, "eligible ticks did not complete order");
                 helper.assertValueEqual(player.getInventory().countItem(Items.SNOWBALL), 0, "full inventory leaked output");
                 helper.getLevel().setBlockAndUpdate(position, Blocks.AIR.defaultBlockState());
                 for (int slot = 0; slot < 4; slot++) player.getInventory().setItem(slot, ItemStack.EMPTY);
@@ -130,7 +128,6 @@ public final class FurnaceJobsGameTests {
                 } finally { cleanup(player); }
             });
         } catch (RuntimeException | AssertionError exception) { cleanup(player); throw exception; }
-        catch (Exception exception) { cleanup(player); throw new AssertionError(exception); }
     }
 
     @GameTest(batch = "furnace_jobs_replacement", templateNamespace = "minecraft", template = EMPTY, timeoutTicks = 80)
@@ -155,13 +152,13 @@ public final class FurnaceJobsGameTests {
             level.setBlockAndUpdate(pos, lit.setValue(CampfireBlock.LIT, false));
             reload(player, serialized(player));
             helper.runAtTickTime(5, () -> check(player, () -> {
-                helper.assertValueEqual((int) field(job(player), "elapsed"), 0, "unlit campfire advanced order");
+                helper.assertValueEqual(job(player).getInt("Elapsed"), 0, "unlit campfire advanced order");
                 helper.assertValueEqual(player.getInventory().countItem(Items.BEEF), 0, "extinguished campfire refunded order");
                 level.setBlockAndUpdate(pos, lit);
                 helper.assertTrue(campfire.placeFood(null, new ItemStack(Items.PORKCHOP), 40), "native slot was reserved by order");
             }));
             helper.runAtTickTime(10, () -> check(player, () -> {
-                helper.assertValueEqual((int) field(job(player), "elapsed"), 0, "native campfire food failed to pause order");
+                helper.assertValueEqual(job(player).getInt("Elapsed"), 0, "native campfire food failed to pause order");
                 helper.assertTrue(campfire.getItems().getFirst().is(Items.PORKCHOP), "order modified campfire food");
                 campfire.clearContent();
             }));
@@ -171,11 +168,9 @@ public final class FurnaceJobsGameTests {
                     helper.assertValueEqual(player.getInventory().countItem(Items.COOKED_BEEF), 1, "campfire output count");
                     helper.assertValueEqual(player.getInventory().countItem(Items.BEEF), 0, "campfire also refunded paid food");
                     helper.succeed();
-                } catch (Exception exception) { throw new AssertionError(exception); }
-                finally { cleanup(player); }
+                } finally { cleanup(player, pos); }
             });
-        } catch (RuntimeException | AssertionError exception) { cleanup(player); throw exception; }
-        catch (Exception exception) { cleanup(player); throw new AssertionError(exception); }
+        } catch (RuntimeException | AssertionError exception) { cleanup(player, pos); throw exception; }
     }
 
     @GameTest(batch = "campfire_jobs_replacement", templateNamespace = "minecraft", template = EMPTY, timeoutTicks = 80)
@@ -211,7 +206,7 @@ public final class FurnaceJobsGameTests {
             reload(player, serialized(player));
 
             helper.runAtTickTime(6, () -> check(player, () -> {
-                helper.assertValueEqual((int) field(job(player), "elapsed"), 0, "occupied brewing stand advanced virtual order");
+                helper.assertValueEqual(job(player).getInt("Elapsed"), 0, "occupied brewing stand advanced virtual order");
                 helper.assertTrue(stand.getItem(3).is(Items.REDSTONE), "virtual order changed native reagent");
                 helper.assertValueEqual(player.getInventory().countItem(Items.POTION), 0, "paused order delivered a potion");
                 stand.clearContent();
@@ -226,11 +221,9 @@ public final class FurnaceJobsGameTests {
                     helper.assertValueEqual(stand.saveCustomOnly(level.registryAccess()).getByte("Fuel"), (byte) 9,
                             "virtual brewing drained native fuel");
                     helper.succeed();
-                } catch (Exception exception) { throw new AssertionError(exception); }
-                finally { cleanup(player); }
+                } finally { cleanup(player, position); }
             });
-        } catch (RuntimeException | AssertionError exception) { cleanup(player); throw exception; }
-        catch (Exception exception) { cleanup(player); throw new AssertionError(exception); }
+        } catch (RuntimeException | AssertionError exception) { cleanup(player, position); throw exception; }
     }
 
     private static void verifyReplacementRefund(GameTestHelper helper, BlockState original, BlockState replacement,
@@ -252,7 +245,7 @@ public final class FurnaceJobsGameTests {
             helper.getLevel().setBlockAndUpdate(position, Blocks.AIR.defaultBlockState());
             helper.getLevel().setBlockAndUpdate(position, replacement);
             helper.runAtTickTime(4, () -> check(player, () -> {
-                helper.assertTrue((boolean) field(job(player), "refund"), "same-position replacement inherited the old order");
+                helper.assertTrue(job(player).getBoolean("Refund"), "same-position replacement inherited the old order");
                 helper.assertTrue(FurnaceJobs.canStart(other, work), "refund waiting for space kept station reserved");
                 helper.assertValueEqual(FurnaceJobs.reservedStations(other, stations), 0, "replacement appeared reserved");
                 helper.assertValueEqual(player.getInventory().countItem(output.getItem()), 0, "destroyed workstation delivered products");
@@ -269,8 +262,10 @@ public final class FurnaceJobsGameTests {
                             stack.getCount(), "refund quantity of " + stack.getItem());
                     helper.assertValueEqual(player.getInventory().countItem(output.getItem()), 0, "refund also delivered product");
                     helper.succeed();
-                } catch (Exception exception) { throw new AssertionError(exception); }
-                finally { cleanup(player); cleanup(other); }
+                } finally {
+                    helper.getLevel().setBlockAndUpdate(position, Blocks.AIR.defaultBlockState());
+                    cleanup(player); cleanup(other);
+                }
             });
         } catch (RuntimeException | AssertionError exception) { cleanup(player); cleanup(other); throw exception; }
     }
@@ -306,7 +301,7 @@ public final class FurnaceJobsGameTests {
                     List.of(), steps), "mixed chain order rejected");
             reload(player, serialized(player));
             helper.runAtTickTime(8, () -> observed(player, observer, () -> {
-                helper.assertValueEqual((int) field(job(player), "elapsed"), 3, "mixed order did not finish");
+                helper.assertValueEqual(job(player).getInt("Elapsed"), 3, "mixed order did not finish");
                 helper.assertTrue(crafted.isEmpty(), "undelivered order emitted crafted events");
                 for (int slot = 0; slot < 3; slot++) player.getInventory().setItem(slot, ItemStack.EMPTY);
             }));
@@ -323,12 +318,13 @@ public final class FurnaceJobsGameTests {
                     helper.assertValueEqual(crafted.size(), 3, "completed mixed order replayed crafted events");
                     helper.assertValueEqual(player.getInventory().countItem(Items.IRON_PICKAXE), 1, "mixed order replayed output");
                     helper.succeed();
-                } finally { NeoForge.EVENT_BUS.unregister(observer); cleanup(player); }
+                } finally {
+                    helper.getLevel().setBlockAndUpdate(position, Blocks.AIR.defaultBlockState());
+                    NeoForge.EVENT_BUS.unregister(observer); cleanup(player);
+                }
             });
         } catch (RuntimeException | AssertionError exception) {
             NeoForge.EVENT_BUS.unregister(observer); cleanup(player); throw exception;
-        } catch (Exception exception) {
-            NeoForge.EVENT_BUS.unregister(observer); cleanup(player); throw new AssertionError(exception);
         }
     }
 
@@ -340,60 +336,4 @@ public final class FurnaceJobsGameTests {
         for (int slot = 0; slot < 36; slot++) player.getInventory().setItem(slot, new ItemStack(Items.STONE, 64));
     }
 
-    private static CompoundTag serialized(ServerPlayer player) throws Exception {
-        var state = state(player);
-        return state.save(new CompoundTag(), player.registryAccess());
-    }
-
-    private static void reload(ServerPlayer player, CompoundTag tag) throws Exception {
-        var state = state(player);
-        var load = state.getClass().getDeclaredMethod("load", CompoundTag.class, HolderLookup.Provider.class);
-        load.setAccessible(true);
-        player.getServer().overworld().getDataStorage().set(DATA_ID, (SavedData) load.invoke(null, tag, player.registryAccess()));
-    }
-
-    private static SavedData state(ServerPlayer player) throws Exception {
-        var method = FurnaceJobs.class.getDeclaredMethod("state", net.minecraft.server.MinecraftServer.class);
-        method.setAccessible(true);
-        return (SavedData) method.invoke(null, player.getServer());
-    }
-
-    private static Object job(ServerPlayer player) throws Exception {
-        return ((Map<?, ?>) field(state(player), "jobs")).get(player.getUUID());
-    }
-
-    private static Object field(Object owner, String name) throws Exception {
-        var field = owner.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(owner);
-    }
-
-    private interface Checked { void run() throws Exception; }
-
-    private static void check(ServerPlayer player, Checked action, ServerPlayer... others) {
-        try { action.run(); }
-        catch (Exception | AssertionError exception) {
-            cleanup(player);
-            for (var other : others) cleanup(other);
-            throw new AssertionError(exception);
-        }
-    }
-
-    private static void observed(ServerPlayer player, Consumer<?> observer, Checked action) {
-        try { action.run(); }
-        catch (Exception | AssertionError exception) {
-            NeoForge.EVENT_BUS.unregister(observer); cleanup(player); throw new AssertionError(exception);
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void cleanup(ServerPlayer player) {
-        try {
-            var state = state(player);
-            ((Map<UUID, ?>) field(state, "jobs")).remove(player.getUUID());
-            ((Map<UUID, ?>) field(state, "notices")).remove(player.getUUID());
-            state.setDirty();
-        } catch (Exception exception) { throw new AssertionError(exception); }
-        finally { PlanningTestSupport.remove(player); }
-    }
 }

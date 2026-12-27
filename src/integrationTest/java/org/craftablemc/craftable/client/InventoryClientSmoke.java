@@ -82,9 +82,11 @@ public final class InventoryClientSmoke {
         VERIFY_LATE_CONFIRMATION,
         VERIFY_FEEDBACK_TOAST,
         VERIFY_FURNACE_PROGRESS,
+        VERIFY_MULTIPLE_ORDERS,
         VERIFY_FUEL_CHOICE,
         VERIFY_PROCESSING_STATIONS,
         VERIFY_STATION_TABS,
+        VERIFY_CHUNK_ORDERS,
         PASSED,
         FAILED
     }
@@ -103,9 +105,11 @@ public final class InventoryClientSmoke {
     private static final LateConfirmationScenario lateConfirmation = new LateConfirmationScenario();
     private static final FeedbackToastScenario feedbackToast = new FeedbackToastScenario();
     private static final FurnaceProgressScenario furnaceProgress = new FurnaceProgressScenario();
+    private static final ParallelOrderScenario orders = new ParallelOrderScenario();
     private static final FuelChoiceScenario fuelChoice = new FuelChoiceScenario();
     private static final ProcessingStationScenario processingStations = new ProcessingStationScenario();
     private static final StationTabsScenario stationTabs = new StationTabsScenario();
+    private static final ChunkOrderScenario chunkOrders = new ChunkOrderScenario();
     private static boolean wideEffectsRendered, compactEffectsRendered;
     private static int savedScale = -1;
     private static boolean savedPauseOnLostFocus;
@@ -141,6 +145,8 @@ public final class InventoryClientSmoke {
             if (mc.player == null || mc.level == null || mc.getSingleplayerServer() == null) return;
             if (++age > 600) throw new AssertionError("Timeout at step " + step
                     + (step == Step.VERIFY_FURNACE_PROGRESS ? " " + furnaceProgress.waitingFor()
+                    : step == Step.VERIFY_MULTIPLE_ORDERS ? " " + orders.waitingFor()
+                    : step == Step.VERIFY_CHUNK_ORDERS ? " " + chunkOrders.waitingFor()
                     : step == Step.VERIFY_FUEL_CHOICE ? " " + fuelChoice.waitingFor() : ""));
             if (step == Step.CONFIGURE_WORLD) {
                 var uuid = mc.player.getUUID();
@@ -204,6 +210,9 @@ public final class InventoryClientSmoke {
                         "Absent bamboo preview: " + ClientRecipeStatusStore.reason(bamboo));
                 if (age <= 80 && (!oakKnown || !bambooKnown)) return;
                 var button = button();
+                // 首个搜索结论在上面立即检查。原版集合要到下一次合并渲染时才更新，仍受同一等待上限约束。
+                // Check first search verdicts above. The vanilla collection updates in a later render pass within this same deadline.
+                if (age <= 80 && !button.getCollection().hasCraftable()) return;
                 Craftable.LOGGER.warn("INVENTORY_CLIENT stick status={} reason={} lifecycle={} generation={} searches={} slices={} builds={} bamboo={}/{}",
                         RecipeButtonTargetResolver.status(button), ClientRecipeStatusStore.reason(STICK),
                         ClientRecipeStatusStore.lifecycle(STICK), ClientRecipeStatusStore.revision(),
@@ -459,6 +468,9 @@ public final class InventoryClientSmoke {
                 advance(Step.VERIFY_FURNACE_PROGRESS);
             } else if (step == Step.VERIFY_FURNACE_PROGRESS) {
                 if (!furnaceProgress.tick(mc)) return;
+                advance(Step.VERIFY_MULTIPLE_ORDERS);
+            } else if (step == Step.VERIFY_MULTIPLE_ORDERS) {
+                if (!orders.tick(mc)) return;
                 advance(Step.VERIFY_FUEL_CHOICE);
             } else if (step == Step.VERIFY_FUEL_CHOICE) {
                 if (!fuelChoice.tick(mc)) return;
@@ -468,6 +480,9 @@ public final class InventoryClientSmoke {
                 advance(Step.VERIFY_STATION_TABS);
             } else if (step == Step.VERIFY_STATION_TABS) {
                 if (!stationTabs.tick(mc)) return;
+                advance(Step.VERIFY_CHUNK_ORDERS);
+            } else if (step == Step.VERIFY_CHUNK_ORDERS) {
+                if (!chunkOrders.tick(mc)) return;
                 Craftable.LOGGER.warn("INVENTORY_SMOKE PASS: inventory layout and sword ghost, chest preview/filter/create, 200 ticks tab/index stress, physical workbench ghost, repeated creative E without requests, mode-switch returns, spectator isolation, explicit survival/adventure reopen, native wide/compact effects and HUD return, failure toast reuse, furnace progress/delivery, and native workstation browsing and brewing");
                 ClientTestRun.pass();
                 step = Step.PASSED;
@@ -477,6 +492,8 @@ public final class InventoryClientSmoke {
         } catch (Throwable failure) {
             try { lateConfirmation.close(); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             try { furnaceProgress.close(); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
+            try { orders.close(mc); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
+            try { chunkOrders.close(mc); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             try { processingStations.close(mc); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             try { stationTabs.close(mc); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             if (savedScale >= 0) mc.options.guiScale().set(savedScale);
@@ -500,6 +517,7 @@ public final class InventoryClientSmoke {
     @SubscribeEvent public static void frameRendered(RenderFrameEvent.Post event) {
         if (step == Step.VERIFY_FEEDBACK_TOAST && !Minecraft.getInstance().options.hideGui) feedbackToast.rendered();
         if (step == Step.VERIFY_FURNACE_PROGRESS && !Minecraft.getInstance().options.hideGui) furnaceProgress.rendered();
+        if (step == Step.VERIFY_MULTIPLE_ORDERS && !Minecraft.getInstance().options.hideGui) orders.rendered();
         if (step == Step.VERIFY_FUEL_CHOICE && !Minecraft.getInstance().options.hideGui) fuelChoice.rendered();
         if (step == Step.VERIFY_STATION_TABS && !Minecraft.getInstance().options.hideGui) stationTabs.rendered();
     }

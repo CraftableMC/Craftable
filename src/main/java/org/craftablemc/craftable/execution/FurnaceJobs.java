@@ -30,7 +30,10 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.craftablemc.craftable.Craftable;
+import org.craftablemc.craftable.api.CraftingResultCode;
+import org.craftablemc.craftable.environment.EnvironmentSnapshot;
 import org.craftablemc.craftable.network.FurnaceProgressPayload;
+import org.craftablemc.craftable.network.FurnaceProgressPayload.Entry;
 import org.craftablemc.craftable.network.FurnaceProgressPayload.Mode;
 import org.craftablemc.craftable.planner.SearchBudget;
 import org.craftablemc.craftable.recipe.VanillaBrewingRecipe;
@@ -93,53 +96,70 @@ public final class FurnaceJobs {
     }
 
     static boolean canStart(ServerPlayer player, List<Work> work) {
+        return startFailure(player, work) == null;
+    }
+
+    /** 先检查实际工位，再区分个人/全服限额与无法持久化的订单。
+     * Check physical stations first. Capacity and persistence failures are separate from contention. */
+    static CraftingResultCode startFailure(ServerPlayer player, List<Work> work) {
         requireThread(player.getServer());
-        if (!canReceive(player) || !validWork(work)) return false;
+        if (!canReceive(player) || !validWork(work)) return CraftingResultCode.FURNACE_START_FAILED;
         var state = state(player.getServer());
-        if (state.jobs.size() >= MAX_JOBS || !state.rejected.isEmpty() || state.jobs.containsKey(player.getUUID())) return false;
+        if (state.blocked != null || !state.rejected.isEmpty()) return CraftingResultCode.FURNACE_START_FAILED;
         var level = player.serverLevel();
+        var checked = java.util.EnumSet.noneOf(WorkstationCapability.class);
         for (var item : work) {
-            if (FurnaceWorkstation.capability(level, item.position()) != item.capability()
-                    || !FurnaceWorkstation.ticking(level, item.position()) || !FurnaceWorkstation.idle(level, item.position())) return false;
-            if (reserved(state, level, item.position())) return false;
+            if (!checked.add(item.capability())) continue;
+            var endpoint = new WorkstationEndpoint("admission", item.capability(), item.position());
+            var availability = endpoint.availability(player);
+            if (availability == WorkstationEndpoint.Availability.HIDDEN) return CraftingResultCode.ENVIRONMENT_CHANGED;
+            if (availability == WorkstationEndpoint.Availability.INACTIVE
+                    || state.reserved(level.dimension().location(), item.position())) return CraftingResultCode.FURNACE_BUSY;
         }
-        return true;
+        return state.full(player.getUUID()) ? CraftingResultCode.FURNACE_ORDER_LIMIT : null;
     }
 
-    private static boolean reserved(State state, ServerLevel level, BlockPos position) {
-        for (var existing : state.jobs.values())
-            if (!existing.refund && existing.elapsed < existing.total
-                    && existing.dimension.equals(level.dimension().location())
-                    && existing.bindings.stream().anyMatch(binding -> binding.position.equals(position))) return true;
-        return false;
+    static boolean reserved(ServerPlayer player, WorkstationEndpoint station) {
+        return station.capability().timedProcessing() && state(player.getServer())
+                .reserved(player.serverLevel().dimension().location(), station.position());
     }
 
-    /** 计时订单按类型绑定首个可用端点。只查本次扫描已获准的端点，不暴露占用者或位置。
-     * Timed orders bind the first usable endpoint of each type. Check only authorized endpoints and reveal no owner or position. */
+    /** 扫描已经排除无权或原版忙碌的端点。同类只要还有一个空位，便可开工。
+     * The scan excludes hidden and natively busy endpoints. One free peer suffices for the capability. */
     static int reservedStations(ServerPlayer player, List<WorkstationEndpoint> stations) {
-        var state = state(player.getServer());
-        if (state.jobs.isEmpty()) return 0;
-        int checked = 0, occupied = 0;
+        int occupied = 0, free = 0;
         for (var station : stations) {
             int bit = station.capability().bit();
-            if (!station.capability().timedProcessing() || (checked & bit) != 0) continue;
-            checked |= bit;
-            if (reserved(state, player.serverLevel(), station.position())) occupied |= bit;
+            if (!station.capability().timedProcessing() || (free & bit) != 0) continue;
+            if (reserved(player, station)) occupied |= bit;
+            else free |= bit;
         }
-        return occupied;
+        return occupied & ~free;
     }
 
-    /** 由唯一事务在扣料后调用；false 时未发布订单，调用方仍负责回滚扣料。
-     * Called by the sole transaction after debit. False publishes no order; the caller compensates its debit. */
+    static int unavailableStations(ServerPlayer player, EnvironmentSnapshot world) {
+        return world.inactiveStations() | reservedStations(player, world.workstations());
+    }
+
     static boolean start(ServerPlayer player, List<Work> work, List<ItemStack> paid,
             List<ItemStack> delivery, List<Reward> rewards, List<CompletedStep> completedSteps) {
-        if (!canStart(player, work)) return false;
+        return submit(player, work, paid, delivery, rewards, completedSteps) == CraftingResultCode.FURNACE_QUEUED;
+    }
+
+    /** 所有工位一起发布。身份标记本身不占用工位，发布失败由收料事务回滚。
+     * Publish all bindings together. Identity tokens alone reserve nothing. The debit transaction compensates failure. */
+    static CraftingResultCode submit(ServerPlayer player, List<Work> work, List<ItemStack> paid,
+            List<ItemStack> delivery, List<Reward> rewards, List<CompletedStep> completedSteps) {
+        var failure = startFailure(player, work);
+        if (failure != null) return failure;
         Job job;
         try {
             var bindings = new LinkedHashMap<BlockPos, Binding>();
+            var observed = new LinkedHashMap<BlockPos, BlockEntity>();
             for (var item : work) if (!bindings.containsKey(item.position())) {
                 var entity = entity(player.serverLevel(), item.position());
-                if (entity == null) return false;
+                if (entity == null) return CraftingResultCode.ENVIRONMENT_CHANGED;
+                observed.put(item.position(), entity);
                 var data = entity.getPersistentData();
                 UUID token = data.hasUUID(TOKEN) ? data.getUUID(TOKEN) : UUID.randomUUID();
                 bindings.put(item.position(), new Binding(item.position(), item.capability(), token));
@@ -147,29 +167,31 @@ public final class FurnaceJobs {
             job = new Job(UUID.randomUUID(), player.getUUID(), player.serverLevel().dimension().location(),
                     work, List.copyOf(bindings.values()), stacks(paid), stacks(delivery), rewards, completedSteps, 0, false);
             bounded(job.save(player.registryAccess()));
-            // 再检查出版前的站点与占用；只给真实已放置实体打持久标记，不写原生炉状态。
-            // Recheck stations/reservations immediately before publication; mark only the actual placed entities.
-            if (!canStart(player, work)) return false;
             for (var binding : job.bindings) {
-                var entity = entity(player.serverLevel(), binding.position);
-                if (entity == null) return false;
+                var entity = observed.get(binding.position);
                 entity.getPersistentData().putUUID(TOKEN, binding.token);
                 entity.setChanged();
             }
+            failure = startFailure(player, work);
+            if (failure != null) return failure;
+            if (!job.dimension.equals(player.serverLevel().dimension().location())
+                    || observed.entrySet().stream().anyMatch(e -> entity(player.serverLevel(), e.getKey()) != e.getValue())
+                    || destroyed(player.serverLevel(), job)) return CraftingResultCode.ENVIRONMENT_CHANGED;
         } catch (RuntimeException exception) {
             Craftable.LOGGER.warn("Rejected furnace order before publication ({})", exception.getClass().getSimpleName());
-            return false;
+            return CraftingResultCode.FURNACE_START_FAILED;
         }
         var state = state(player.getServer());
-        state.jobs.put(job.owner, job);
+        if (state.jobs.putIfAbsent(job.id, job) != null) return CraftingResultCode.FURNACE_START_FAILED;
         state.setDirty();
-        return true;
+        return CraftingResultCode.FURNACE_QUEUED;
     }
 
     @SubscribeEvent
     public static void tick(ServerTickEvent.Post event) {
         var server = event.getServer();
         var state = state(server);
+        var progress = new LinkedHashMap<UUID, List<Entry>>();
         for (var job : List.copyOf(state.jobs.values())) {
             var level = server.getLevel(ResourceKey.create(Registries.DIMENSION, job.dimension));
             if (!job.refund && job.elapsed < job.total && level != null && destroyed(level, job)) {
@@ -186,16 +208,23 @@ public final class FurnaceJobs {
                 if (delivered) {
                     // 先终结所有权，再发不可逆经验/通知；观察者异常不得重发物品或退款。
                     // Retire ownership BEFORE irreversible rewards/observers, which must never replay items or refund.
-                    state.jobs.remove(job.owner, job);
+                    state.jobs.remove(job.id, job);
                     state.setDirty();
                     if (!job.refund) try { CraftingTransaction.notifyDeferred(owner, job.completedSteps); }
                     catch (RuntimeException exception) { Craftable.LOGGER.error("Post-delivery furnace observer failed", exception); }
                     if (!job.refund) try { CraftingTransaction.awardCookingExperience(owner, job.rewards); }
                     catch (RuntimeException exception) { Craftable.LOGGER.error("Post-delivery furnace reward failed", exception); }
+                    continue;
                 }
             }
+            if (owner != null) {
+                var step = job.elapsed == job.total ? job.work.getLast() : current(job);
+                progress.computeIfAbsent(job.owner, ignored -> new ArrayList<>()).add(new Entry(
+                        job.id, mode, job.elapsed, job.total, job.delivery.getFirst().getItem(), step.capability()));
+            }
         }
-        for (var player : server.getPlayerList().getPlayers()) publish(state, player, server.getTickCount());
+        for (var player : server.getPlayerList().getPlayers())
+            publish(state, player, server.getTickCount(), progress.getOrDefault(player.getUUID(), List.of()));
     }
 
     /** 只由原版加工工作站的实际 tick 推进，未运行的区块不会追时。
@@ -235,19 +264,17 @@ public final class FurnaceJobs {
         if (event.getEntity() instanceof ServerPlayer player) state(player.getServer()).notices.remove(player.getUUID());
     }
 
-    private static void publish(State state, ServerPlayer player, int tick) {
-        var job = state.jobs.get(player.getUUID());
-        var level = job == null ? null : player.getServer().getLevel(ResourceKey.create(Registries.DIMENSION, job.dimension));
-        Mode mode = job == null ? Mode.NONE : mode(level, job);
-        int elapsed = job == null ? 0 : job.elapsed, total = job == null ? 0 : job.total;
+    private static void publish(State state, ServerPlayer player, int tick, List<Entry> entries) {
         var previous = state.notices.get(player.getUUID());
+        if (previous == null && entries.isEmpty()) return;
         var dimension = player.serverLevel().dimension().location();
-        boolean changed = previous == null || previous.player != player || previous.mode != mode || previous.total != total
-                || !previous.dimension.equals(dimension);
-        if (!changed && (previous.elapsed == elapsed || tick - previous.tick < 20)) return;
+        // 增删、暂停、切换工位和换维度立即同步。只有纯进度变化才限频。
+        // Send membership, mode, station and dimension changes immediately. Throttle elapsed time alone.
+        if (previous != null && previous.player == player && previous.dimension.equals(dimension)
+                && previous.sameOrders(entries) && (tick - previous.tick < 20 || previous.entries.equals(entries))) return;
         try {
-            FurnaceProgressPayload.send(player, mode, elapsed, total);
-            state.notices.put(player.getUUID(), new Notice(player, mode, elapsed, total, tick, dimension));
+            FurnaceProgressPayload.send(player, entries);
+            state.notices.put(player.getUUID(), new Notice(player, List.copyOf(entries), tick, dimension));
         } catch (RuntimeException exception) {
             Craftable.LOGGER.debug("Furnace progress unavailable for {}", player.getUUID(), exception);
         }
@@ -301,6 +328,7 @@ public final class FurnaceJobs {
     private static boolean validWork(List<Work> work) {
         if (work == null || work.isEmpty() || work.size() > SearchBudget.HARD_MAX_STEPS) return false;
         var positions = new LinkedHashMap<BlockPos, WorkstationCapability>();
+        var capabilities = new java.util.EnumMap<WorkstationCapability, BlockPos>(WorkstationCapability.class);
         int total = 0;
         try {
             for (var item : work) {
@@ -308,6 +336,8 @@ public final class FurnaceJobs {
                 total = Math.addExact(total, item.ticks());
                 var previous = positions.putIfAbsent(item.position(), item.capability());
                 if (previous != null && previous != item.capability()) return false;
+                var bound = capabilities.putIfAbsent(item.capability(), item.position());
+                if (bound != null && !bound.equals(item.position())) return false;
             }
         } catch (ArithmeticException exception) { return false; }
         return positions.size() <= MAX_STATIONS;
@@ -355,7 +385,16 @@ public final class FurnaceJobs {
     }
 
     private record Binding(BlockPos position, WorkstationCapability capability, UUID token) {}
-    private record Notice(ServerPlayer player, Mode mode, int elapsed, int total, int tick, ResourceLocation dimension) {}
+    private record Notice(ServerPlayer player, List<Entry> entries, int tick, ResourceLocation dimension) {
+        boolean sameOrders(List<Entry> next) {
+            if (entries.size() != next.size()) return false;
+            for (int i = 0; i < entries.size(); i++) {
+                Entry a = entries.get(i), b = next.get(i);
+                if (!a.id().equals(b.id()) || a.mode() != b.mode() || a.station() != b.station()) return false;
+            }
+            return true;
+        }
+    }
 
     private static final class Job {
         final UUID id, owner;
@@ -386,7 +425,7 @@ public final class FurnaceJobs {
             int sum = 0;
             for (var item : work) sum = Math.addExact(sum, item.ticks());
             total = sum;
-            if (elapsed < 0 || elapsed > total) throw new IllegalArgumentException("Invalid furnace elapsed ticks");
+            if (elapsed < 0 || elapsed > total || refund && elapsed == total) throw new IllegalArgumentException("Invalid furnace elapsed ticks");
             this.elapsed = elapsed; this.refund = refund;
             var identities = new LinkedHashMap<BlockPos, Binding>();
             for (var binding : bindings)
@@ -440,14 +479,18 @@ public final class FurnaceJobs {
 
         static Job load(CompoundTag tag, HolderLookup.Provider registries) {
             bounded(tag);
+            if (!tag.contains("Elapsed", Tag.TAG_INT) || !tag.contains("Refund", Tag.TAG_BYTE)
+                    || (tag.getByte("Refund") & ~1) != 0) throw new IllegalArgumentException("Invalid order progress");
             var work = new ArrayList<Work>();
             for (var child : list(tag, "Work", SearchBudget.HARD_MAX_STEPS)) {
                 var value = (CompoundTag) child;
+                if (!value.contains("Pos", Tag.TAG_LONG)) throw new IllegalArgumentException("Missing station position");
                 work.add(new Work(BlockPos.of(value.getLong("Pos")), WorkstationCapability.valueOf(value.getString("Capability")), value.getInt("Ticks")));
             }
             var bindings = new ArrayList<Binding>();
             for (var child : list(tag, "Stations", MAX_STATIONS)) {
                 var value = (CompoundTag) child;
+                if (!value.contains("Pos", Tag.TAG_LONG)) throw new IllegalArgumentException("Missing station position");
                 bindings.add(new Binding(BlockPos.of(value.getLong("Pos")), WorkstationCapability.valueOf(value.getString("Capability")), value.getUUID("Token")));
             }
             var rewards = new ArrayList<Reward>();
@@ -485,8 +528,8 @@ public final class FurnaceJobs {
     }
 
     private static ListTag list(CompoundTag tag, String key, int maximum) {
-        if (!tag.contains(key, Tag.TAG_LIST)) throw new IllegalArgumentException("Missing furnace order list");
-        var list = tag.getList(key, Tag.TAG_COMPOUND);
+        if (!(tag.get(key) instanceof ListTag list) || !list.isEmpty() && list.getElementType() != Tag.TAG_COMPOUND)
+            throw new IllegalArgumentException("Invalid furnace order list");
         if (list.size() > maximum) throw new IllegalArgumentException("Oversized furnace order list");
         return list;
     }
@@ -498,24 +541,57 @@ public final class FurnaceJobs {
         // Quarantine malformed records for recovery, never convert unverifiable data into refunds/products.
         final List<CompoundTag> rejected = new ArrayList<>();
 
+        private CompoundTag blocked;
+
+        boolean full(UUID owner) {
+            return jobs.size() >= MAX_JOBS || jobs.values().stream().filter(job -> job.owner.equals(owner)).count()
+                    >= FurnaceProgressPayload.MAX_ENTRIES;
+        }
+
+        boolean reserved(ResourceLocation dimension, BlockPos position) {
+            for (var job : jobs.values()) {
+                if (job.refund || job.elapsed == job.total || !job.dimension.equals(dimension)) continue;
+                for (var binding : job.bindings) if (binding.position.equals(position)) return true;
+            }
+            return false;
+        }
+
         static State load(CompoundTag tag, HolderLookup.Provider registries) {
             var state = new State();
-            if (tag.contains("Rejected", Tag.TAG_LIST))
-                for (var child : list(tag, "Rejected", MAX_REJECTED)) state.rejected.add(((CompoundTag) child).copy());
-            for (var child : list(tag, "Jobs", MAX_JOBS)) {
-                var record = (CompoundTag) child;
-                try {
-                    var job = Job.load(record, registries);
-                    if (state.jobs.putIfAbsent(job.owner, job) != null) throw new IllegalArgumentException("Duplicate furnace owner");
-                } catch (RuntimeException exception) {
-                    if (state.rejected.size() < MAX_REJECTED) state.rejected.add(record.copy());
-                    Craftable.LOGGER.error("Quarantined invalid saved furnace order", exception);
+            try {
+                if (tag.contains("Rejected"))
+                    for (var child : list(tag, "Rejected", MAX_REJECTED)) state.rejected.add((CompoundTag) child);
+                for (var child : list(tag, "Jobs", MAX_JOBS)) {
+                    var record = (CompoundTag) child;
+                    try {
+                        // 旧存档已有订单 ID。同一玩家可以有多单，已完工/退款单不再持有工位。
+                        // Legacy saves already carry IDs. Owners may repeat. Delivery/refund queues hold no stations.
+                        var job = Job.load(record, registries);
+                        if (state.jobs.containsKey(job.id) || state.full(job.owner))
+                            throw new IllegalArgumentException("Duplicate or excess furnace order");
+                        if (!job.refund && job.elapsed < job.total)
+                            for (var binding : job.bindings) if (state.reserved(job.dimension, binding.position))
+                                throw new IllegalArgumentException("Conflicting furnace reservation");
+                        state.jobs.put(job.id, job);
+                    } catch (RuntimeException exception) {
+                        if (state.rejected.size() >= MAX_REJECTED) throw exception;
+                        state.rejected.add(record);
+                        Craftable.LOGGER.error("Quarantined invalid saved furnace order", exception);
+                    }
                 }
+            } catch (RuntimeException exception) {
+                // 外层结构无法安全分拆时保留原始记录，避免加载器创建空账本覆盖收料凭据。
+                // Preserve an unreadable envelope instead of letting a fresh empty ledger overwrite paid orders.
+                state.jobs.clear();
+                state.rejected.clear();
+                state.blocked = tag;
+                Craftable.LOGGER.error("Furnace order storage requires recovery", exception);
             }
             return state;
         }
 
         @Override public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
+            if (blocked != null) return blocked.copy();
             var records = new ListTag();
             jobs.values().forEach(job -> records.add(job.save(registries)));
             tag.put("Jobs", records);

@@ -8,13 +8,14 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.craftablemc.craftable.Craftable;
+import org.craftablemc.craftable.execution.FurnaceRestartProbe;
 import org.craftablemc.craftable.planner.SearchBudget;
 
 /** 中文：显式启用的隔离专服重启/重载夹具，不进入产品 JAR；第二 JVM 必须证明本批缓存可恢复，而非只证明文件存在。
  * English: Opt-in isolated dedicated-server restart/reload harness, excluded from the mod JAR; the second JVM proves this run's cache restores, not merely that a file exists. */
 @EventBusSubscriber(modid = Craftable.MOD_ID)
 public final class KnowledgeServerSmoke {
-    private enum Step { BUILD_AND_RELOAD, AWAIT_RELOAD, STOPPED }
+    private enum Step { BUILD_AND_RELOAD, AWAIT_RELOAD, CHECK_ORDERS, STOPPED }
     private static Step step = Step.BUILD_AND_RELOAD;
     private static Object generation;
     private static java.util.concurrent.CompletableFuture<Void> reload;
@@ -64,7 +65,9 @@ public final class KnowledgeServerSmoke {
                 var catalog = new CraftingRecipes(player, true);
                 if (catalog.generation() == generation) throw new AssertionError("real reload retained old generation");
                 catalog.producing(Ingredient.of(Items.STICK));
-                Craftable.LOGGER.warn("KNOWLEDGE_SERVER_SMOKE PASS: phase={}, dedicated start, read-only recursive plan, actual reload, graceful shutdown", PHASE);
+                step = Step.CHECK_ORDERS;
+            } else if (step == Step.CHECK_ORDERS && FurnaceRestartProbe.advance(server, PHASE.equals("restart"))) {
+                Craftable.LOGGER.warn("KNOWLEDGE_SERVER_SMOKE PASS: phase={}, dedicated start, read-only recursive plan, actual reload, two orders, graceful shutdown", PHASE);
                 Craftable.LOGGER.warn("KNOWLEDGE_TEST PASS {}", SCOPE);
                 step = Step.STOPPED;
                 server.halt(false);

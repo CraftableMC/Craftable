@@ -23,21 +23,22 @@ import org.craftablemc.craftable.workstation.WorkstationCapability;
 public final class PlanningInput {
     private final CraftingRecipes.Index index;
     private final boolean workbench, limited;
-    private final int furnaceMask, maxFurnaceBatches;
+    private final int furnaceMask, unavailableMask, maxFurnaceBatches;
     private final Set<ResourceLocation> unlocked;
     private final DirectPreparationPolicy directPreparation;
 
     PlanningInput(CraftingRecipes.Index index, boolean workbench, boolean limited, Set<ResourceLocation> unlocked,
             DirectPreparationPolicy directPreparation) {
-        this(index, workbench, limited, unlocked, directPreparation, 0, 64);
+        this(index, workbench, limited, unlocked, directPreparation, 0, 64, 0);
     }
 
     PlanningInput(CraftingRecipes.Index index, boolean workbench, boolean limited, Set<ResourceLocation> unlocked,
-            DirectPreparationPolicy directPreparation, int furnaceMask, int maxFurnaceBatches) {
+            DirectPreparationPolicy directPreparation, int furnaceMask, int maxFurnaceBatches, int unavailableMask) {
         this.index = index;
         this.workbench = workbench;
         this.limited = limited;
         this.furnaceMask = furnaceMask;
+        this.unavailableMask = unavailableMask;
         this.maxFurnaceBatches = maxFurnaceBatches;
         this.unlocked = Set.copyOf(unlocked);
         this.directPreparation = java.util.Objects.requireNonNull(directPreparation, "directPreparation");
@@ -109,8 +110,13 @@ public final class PlanningInput {
 
         public PlanningInput bind(boolean workbench, boolean limited, Set<ResourceLocation> unlocked,
                 DirectPreparationPolicy directPreparation, int furnaceMask, int maxFurnaceBatches) {
+            return bind(workbench, limited, unlocked, directPreparation, furnaceMask, maxFurnaceBatches, 0);
+        }
+
+        public PlanningInput bind(boolean workbench, boolean limited, Set<ResourceLocation> unlocked,
+                DirectPreparationPolicy directPreparation, int furnaceMask, int maxFurnaceBatches, int unavailableMask) {
             if (state != State.READY) throw new IllegalStateException("Catalog is not ready");
-            return new PlanningInput(index, workbench, limited, unlocked, directPreparation, furnaceMask, maxFurnaceBatches);
+            return new PlanningInput(index, workbench, limited, unlocked, directPreparation, furnaceMask, maxFurnaceBatches, unavailableMask);
         }
 
         public State state() { return state; }
@@ -157,7 +163,7 @@ public final class PlanningInput {
     public PlanningInput restrict(org.craftablemc.craftable.planner.CraftRequest.PartialPolicy preference) {
         var restricted = directPreparation.restrict(preference);
         return restricted == directPreparation ? this
-                : new PlanningInput(index, workbench, limited, unlocked, restricted, furnaceMask, maxFurnaceBatches);
+                : new PlanningInput(index, workbench, limited, unlocked, restricted, furnaceMask, maxFurnaceBatches, unavailableMask);
     }
     public List<CraftingRecipes.Entry> entries() { return index.valueOrdered; }
     public List<CraftingRecipes.Entry> reachableEntries() { return index.reachableEntries(furnaceMask); }
@@ -362,7 +368,8 @@ public final class PlanningInput {
         if (entry == null || !index.valueRecipes.contains(entry.id())) return CraftingResultCode.UNSUPPORTED_RECIPE;
         if (limited && !unlocked.contains(entry.id())) return CraftingResultCode.RECIPE_LOCKED;
         if (entry.station() != null && (furnaceMask & entry.station().bit()) == 0)
-            return CraftingResultCode.MISSING_WORKSTATION;
+            return (unavailableMask & entry.station().bit()) != 0
+                    ? CraftingResultCode.FURNACE_BUSY : CraftingResultCode.MISSING_WORKSTATION;
         if (entry.gridSize() == 3 && !workbench) return CraftingResultCode.MISSING_WORKSTATION;
         return null;
     }

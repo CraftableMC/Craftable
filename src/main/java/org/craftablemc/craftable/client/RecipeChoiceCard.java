@@ -113,11 +113,6 @@ final class RecipeChoiceCard {
         return verdict.chain() == CraftingResultCode.CREATED && (skipped || verdict.rejection() != null);
     }
 
-    private boolean hasPendingOrder() {
-        return pattern != null && pattern.cooking() != null && Boolean.FALSE.equals(ClientBrowsePlanner.timeCompression())
-                && FurnaceProgressOverlay.current() != null;
-    }
-
     // 旁白读出图样，键盘聚焦时说明做法和结论。鼠标只读所指的部位。
     // Narrate the pattern, summarize the focused recipe for keyboard users and show only the pointed part on hover.
     List<Component> narration(Verdict verdict) {
@@ -160,7 +155,6 @@ final class RecipeChoiceCard {
         if (rejection != null) lines.add(reason(rejection, status));
         else if (status == StationStatus.UNAVAILABLE) lines.add(text("station_busy"));
         else if (status == StationStatus.ABSENT) lines.add(text("station_absent"));
-        else if (hasPendingOrder() && !skipped(verdict)) lines.add(text("order_pending"));
 
         if (skipped(verdict)) lines.add(text("chain_skips_recipe"));
         else if (result == CraftingResultCode.PARTIAL_CREATED) lines.add(text("chain_partial"));
@@ -175,7 +169,7 @@ final class RecipeChoiceCard {
     }
 
     private static Component reason(CraftingResultCode reason, StationStatus status) {
-        if (reason == CraftingResultCode.MISSING_WORKSTATION) {
+        if (reason == CraftingResultCode.MISSING_WORKSTATION || reason == CraftingResultCode.FURNACE_BUSY) {
             if (status == StationStatus.ABSENT) return text("station_absent");
             if (status == StationStatus.UNAVAILABLE) return text("station_busy");
         }
@@ -189,7 +183,7 @@ final class RecipeChoiceCard {
         if (result == null || result == CraftingResultCode.SEARCH_BUDGET_EXCEEDED || skipped(verdict)
                 || status == StationStatus.UNKNOWN) return RecipeButtonVisualState.UNKNOWN;
         if (result == CraftingResultCode.PARTIAL_CREATED) return RecipeButtonVisualState.PARTIAL;
-        return result == CraftingResultCode.CREATED && status == StationStatus.AVAILABLE && !hasPendingOrder()
+        return result == CraftingResultCode.CREATED && status == StationStatus.AVAILABLE
                 ? RecipeButtonVisualState.CRAFTABLE : RecipeButtonVisualState.BLOCKED;
     }
 

@@ -105,7 +105,7 @@ public final class FurnaceChainGameTests {
             inventory.setItem(0, new ItemStack(Items.BEEF, 2));
             helper.setBlock(station, Blocks.CAMPFIRE.defaultBlockState().setValue(CampfireBlock.LIT, false));
             helper.assertValueEqual(CraftingService.create(player, cook, false, budget()).code(),
-                    CraftingResultCode.MISSING_WORKSTATION, "Extinguished campfire admitted cooking");
+                    CraftingResultCode.FURNACE_BUSY, "Extinguished campfire should be present but unavailable");
             helper.assertValueEqual(inventory.countItem(Items.BEEF), 2, "Rejected cooking consumed food");
 
             // 有无燃料都只应扣除生肉。

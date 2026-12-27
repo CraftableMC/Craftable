@@ -235,7 +235,7 @@ public final class ClientBrowsePlanner {
         boolean rebind = input == null || !effectivePreparation.equals(boundPreparation);
         if (rebind) {
             input = CATALOG.bind(snapshot.workbench(), snapshot.limitedCrafting(), snapshot.unlocked(), effectivePreparation,
-                    snapshot.furnaceMask(), snapshot.maxFurnaceBatches());
+                    snapshot.furnaceMask(), snapshot.maxFurnaceBatches(), grant.unavailableMask());
             boundPreparation = effectivePreparation;
         }
         boolean agrees = input.fingerprint().equals(grant.fingerprint());

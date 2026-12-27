@@ -57,7 +57,7 @@ public final class CraftingRecipes {
     private static final Map<MinecraftServer, Index> INDEXES = new IdentityHashMap<>();
     private final ServerPlayer player;
     private final boolean workbench;
-    private final int furnaceMask, maxFurnaceBatches;
+    private final int furnaceMask, unavailableMask, maxFurnaceBatches;
     private final Set<ResourceLocation> unlocked;
     private final boolean limited;
     private final Index index;
@@ -73,9 +73,15 @@ public final class CraftingRecipes {
 
     public CraftingRecipes(ServerPlayer player, boolean workbench, DirectPreparationPolicy directPreparation,
             int furnaceMask, int maxFurnaceBatches) {
+        this(player, workbench, directPreparation, furnaceMask, maxFurnaceBatches, 0);
+    }
+
+    public CraftingRecipes(ServerPlayer player, boolean workbench, DirectPreparationPolicy directPreparation,
+            int furnaceMask, int maxFurnaceBatches, int unavailableMask) {
         this.player = player;
         this.workbench = workbench;
-        this.furnaceMask = furnaceMask;
+        this.furnaceMask = furnaceMask & ~unavailableMask;
+        this.unavailableMask = unavailableMask;
         this.maxFurnaceBatches = maxFurnaceBatches;
         this.directPreparation = java.util.Objects.requireNonNull(directPreparation, "directPreparation");
         this.limited = player.serverLevel().getGameRules().getBoolean(GameRules.RULE_LIMITED_CRAFTING);
@@ -177,7 +183,7 @@ public final class CraftingRecipes {
         var current = INDEXES.get(server);
         return current == generation && current != null && current.identity == server.getRecipeManager().getRecipes();
     }
-    public Object accessIdentity() { return List.of(index, workbench, furnaceMask, maxFurnaceBatches, limited, Set.copyOf(unlocked)); }
+    public Object accessIdentity() { return List.of(index, workbench, furnaceMask, unavailableMask, maxFurnaceBatches, limited, Set.copyOf(unlocked)); }
     public boolean workbench() { return workbench; }
     public int furnaceMask() { return furnaceMask; }
     public boolean limitedCrafting() { return limited; }
@@ -185,7 +191,7 @@ public final class CraftingRecipes {
     public Entry find(ResourceLocation id) { return index.byId.get(id); }
     public List<Entry> entries() { return index.ordered; }
     public PlanningInput planningInput() {
-        return new PlanningInput(index, workbench, limited, unlocked, directPreparation, furnaceMask, maxFurnaceBatches);
+        return new PlanningInput(index, workbench, limited, unlocked, directPreparation, furnaceMask, maxFurnaceBatches, unavailableMask);
     }
     public boolean allowDirectPreparation(Entry entry) {
         return entry != null && directPreparation.allowsWithoutConfirmation(entry.id());
@@ -251,7 +257,8 @@ public final class CraftingRecipes {
     public CraftingResultCode unavailable(Entry entry) {
         if (entry == null) return CraftingResultCode.UNSUPPORTED_RECIPE;
         if (entry.station() != null && (furnaceMask & entry.station().bit()) == 0)
-            return CraftingResultCode.MISSING_WORKSTATION;
+            return (unavailableMask & entry.station().bit()) != 0
+                    ? CraftingResultCode.FURNACE_BUSY : CraftingResultCode.MISSING_WORKSTATION;
         if (limited && !unlocked.contains(entry.id())) return CraftingResultCode.RECIPE_LOCKED;
         if (entry.gridSize() == 3 && !workbench) return CraftingResultCode.MISSING_WORKSTATION;
         return null;

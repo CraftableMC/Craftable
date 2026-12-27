@@ -48,7 +48,7 @@ import org.lwjgl.glfw.GLFW;
  * Open inventory at first control on both real logins. Waiting for catalog readiness first would hide regressions. */
 @EventBusSubscriber(modid = Craftable.MOD_ID, value = Dist.CLIENT)
 public final class RemoteClientSmoke {
-    private enum Step { TITLE, JOIN, TABLE_MENU, PREVIEW, HOVER, DELIVERY,
+    private enum Step { TITLE, JOIN, TABLE_MENU, PREVIEW, HOVER, DELIVERY, WAIT_FURNACE, QUEUE_TIMED,
         SMELT_STOCK, SMELT_ROOT, PICK_COAL, SMELT_CONFIRM, SMELT_DELIVERY, DONE }
     private static Step step = Step.TITLE;
     private static final ResourceLocation PLANKS = ResourceLocation.withDefaultNamespace("stick");
@@ -56,6 +56,7 @@ public final class RemoteClientSmoke {
     private static long started, opened, authorized, pressed, previousScope;
     private static BrowseLease previousLease;
     private static int visits, batches;
+    private static org.craftablemc.craftable.network.FurnaceProgressPayload.Entry pausedOrder;
     private static ResourceLocation recipe;
     private static boolean pauseOnLostFocus;
     private static boolean readyAtControl = true;
@@ -102,6 +103,7 @@ public final class RemoteClientSmoke {
             switch (step) {
                 case TITLE -> {
                     if (!(mc.screen instanceof TitleScreen)) return;
+                    require(FurnaceProgressOverlay.current() == null, "Disconnected client retained an order");
                     if (ClientBrowsePlanner.ready() || ClientBrowsePlanner.catalogReady())
                         throw new AssertionError("Disconnected client retained a catalog or browse authority");
                     recipe = visits == 0 ? PLANKS : BAMBOO;
@@ -210,6 +212,22 @@ public final class RemoteClientSmoke {
                         step = Step.SMELT_STOCK;
                         return;
                     }
+                    step = Step.WAIT_FURNACE;
+                }
+                case WAIT_FURNACE -> {
+                    var stock = ClientBrowsePlanner.fuelStock(WorkstationCapability.FURNACE);
+                    if (stock == null || !stock.containsKey(Items.COAL)
+                            || !Boolean.FALSE.equals(ClientBrowsePlanner.timeCompression())) return;
+                    reply.code = null;
+                    TimedOrderFixture.start(ResourceLocation.withDefaultNamespace("iron_ingot_from_smelting_raw_iron"));
+                    step = Step.QUEUE_TIMED;
+                }
+                case QUEUE_TIMED -> {
+                    if (reply.code == null) return;
+                    require(reply.code == CraftingResultCode.FURNACE_QUEUED, "Remote timed order: " + reply.code);
+                    pausedOrder = FurnaceProgressOverlay.current();
+                    if (pausedOrder == null || pausedOrder.mode() != org.craftablemc.craftable.network.FurnaceProgressPayload.Mode.BUSY) return;
+                    require(pausedOrder.target() == Items.IRON_INGOT, "Missing paused iron order");
                     step = Step.TITLE;
                     mc.level.disconnect();
                     mc.disconnect(new TitleScreen());
@@ -272,6 +290,8 @@ public final class RemoteClientSmoke {
                                     && inventory.countItem(Items.OAK_PLANKS) == 1 && inventory.countItem(Items.COAL) == 0
                                     && inventory.countItem(Items.COBBLESTONE) == 0,
                             "Incorrect delivery or competing fuel spent on the remote route");
+                    require(pausedOrder.equals(FurnaceProgressOverlay.current()), "Rejoin lost or replaced the paused order");
+                    Craftable.LOGGER.warn("REMOTE_CLIENT order restored after reconnect, free peer delivered stone");
                     Craftable.LOGGER.warn("REMOTE_CLIENT smelt delivered reviewed=1cobblestone+1coal stone=1 planks=1 sticks=9");
                     if (!readyAtControl || ClientBrowsePlanner.catalogBuilds() != visits)
                         throw new AssertionError("Catalog missed first control or was rebuilt on login");

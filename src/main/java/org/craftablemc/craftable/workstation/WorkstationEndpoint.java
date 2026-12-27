@@ -1,9 +1,12 @@
 package org.craftablemc.craftable.workstation;
 
+import java.lang.ref.WeakReference;
 import java.util.Objects;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
 import org.craftablemc.craftable.environment.ContainerEndpoint;
 
@@ -13,7 +16,20 @@ import org.craftablemc.craftable.environment.ContainerEndpoint;
 public record WorkstationEndpoint(
         String id,
         WorkstationCapability capability,
-        @Nullable BlockPos position) {
+        @Nullable BlockPos position,
+        @Nullable WeakReference<BlockEntity> observed) {
+    public WorkstationEndpoint(String id, WorkstationCapability capability, @Nullable BlockPos position) {
+        this(id, capability, position, null);
+    }
+
+    /** 只为当前扫描记录实体身份。弱引用失效或原位换站均须重扫，不强加载区块。
+     * Bind identity for this scan only. Expired or replaced entities require a fresh scan, never a forced load. */
+    public static WorkstationEndpoint observe(String id, WorkstationCapability capability, BlockPos pos, ServerLevel level) {
+        var chunk = capability.timedProcessing() ? FurnaceWorkstation.chunk(level, pos) : null;
+        return new WorkstationEndpoint(id, capability, pos,
+                chunk == null ? null : new WeakReference<>(chunk.getBlockEntities().get(pos)));
+    }
+
     public WorkstationEndpoint {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(capability, "capability");
@@ -45,6 +61,7 @@ public record WorkstationEndpoint(
                 || !FurnaceWorkstation.matchesBlock(chunk.getBlockState(position), capability)) return false;
         if (!capability.timedProcessing()) return true;
         if (FurnaceWorkstation.capability(level, position) != capability) return false;
+        if (observed != null && !observed.refersTo(chunk.getBlockEntities().get(position))) return false;
         if (capability == WorkstationCapability.CAMPFIRE) return player.canInteractWithBlock(position, 4);
         var entity = chunk.getBlockEntities().get(position);
         return entity instanceof BaseContainerBlockEntity container && container.stillValid(player)

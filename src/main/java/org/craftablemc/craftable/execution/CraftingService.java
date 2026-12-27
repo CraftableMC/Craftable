@@ -287,7 +287,7 @@ public final class CraftingService {
         var effective = restrictRequest(requested, rules);
         if (effective.batches() > rules.maxBatches()) throw new IllegalArgumentException("Batch limit");
         var recipes = new CraftingRecipes(player, workbench(player, world), rules.directPreparation().restrict(effective.policy()),
-                world.furnaceMask(), rules.maxFurnaceBatches());
+                world.furnaceMask(), rules.maxFurnaceBatches(), FurnaceJobs.unavailableStations(player, world));
         witnessValidations++;
         CraftPlan plan;
         try { plan = CraftWitnessValidator.validate(recipes, effective, witness, browsing.sources(), budget, rules.maxPlanSteps()); }
@@ -349,7 +349,7 @@ public final class CraftingService {
         var rules = CraftableServerConfig.craftingRules();
         CraftRequest effective = restrictRequest(requested, rules);
         var recipes = new CraftingRecipes(player, workbench(player, snapshot), rules.directPreparation().restrict(effective.policy()),
-                snapshot.furnaceMask(), rules.maxFurnaceBatches());
+                snapshot.furnaceMask(), rules.maxFurnaceBatches(), FurnaceJobs.unavailableStations(player, snapshot));
         if (effective.batches() > rules.maxBatches()) {
             return new Prepared(SearchResult.blocked(CraftingResultCode.SEARCH_BUDGET_EXCEEDED), effective,
                     recipes, rules, MainInventoryInsertion.Delivery.failed(CraftingResultCode.SEARCH_BUDGET_EXCEEDED));

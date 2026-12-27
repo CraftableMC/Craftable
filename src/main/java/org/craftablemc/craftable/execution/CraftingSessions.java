@@ -45,21 +45,23 @@ public final class CraftingSessions {
             throw new IllegalStateException("Invalid browsing context");
         }
         var world = org.craftablemc.craftable.environment.EnvironmentSnapshotService.fresh(player);
-        var snapshot = refreshBrowsing(player, world);
-        int unavailable = world.inactiveStations();
-        if (!snapshot.timeCompression() && (snapshot.furnaceMask() & WorkstationCapability.TIMED_MASK) != 0)
-            unavailable |= FurnaceJobs.reservedStations(player, world.workstations());
-        return new BrowseCapture(snapshot, unavailable);
+        return captureBrowsing(player, world);
     }
 
     static BrowsingSnapshot refreshBrowsing(ServerPlayer player,
+            org.craftablemc.craftable.environment.EnvironmentSnapshot world) {
+        return captureBrowsing(player, world).snapshot();
+    }
+
+    private static BrowseCapture captureBrowsing(ServerPlayer player,
             org.craftablemc.craftable.environment.EnvironmentSnapshot world) {
         State owner = state(player);
         boolean workbench = world.supports(WorkstationCapability.CRAFTING_3X3)
                 || player.containerMenu instanceof net.minecraft.world.inventory.CraftingMenu;
         var rules = CraftableServerConfig.craftingRules();
+        int unavailable = FurnaceJobs.unavailableStations(player, world);
         var recipes = new org.craftablemc.craftable.recipe.CraftingRecipes(player, workbench,
-                rules.directPreparation(), world.furnaceMask(), rules.maxFurnaceBatches());
+                rules.directPreparation(), world.furnaceMask(), rules.maxFurnaceBatches(), unavailable);
         if (owner.recipeIdentity.get() != recipes.generation()) {
             owner.recipeIdentity = new java.lang.ref.WeakReference<>(recipes.generation());
             owner.recipeVersion = Math.incrementExact(owner.recipeVersion);
@@ -68,7 +70,7 @@ public final class CraftingSessions {
         if (owner.browsing == null || owner.browsing.dimension != player.level().dimension())
             owner.browsing = new BrowsingState(player.level().dimension());
         try {
-            return owner.browsing.capture(player, world, recipes, owner.recipeVersion, rules);
+            return new BrowseCapture(owner.browsing.capture(player, world, recipes, owner.recipeVersion, rules), unavailable);
         } catch (RuntimeException failure) {
             // 捕获中断或超限不能续命旧授权。
             // An interrupted/oversized capture cannot renew the old grant.

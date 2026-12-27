@@ -129,7 +129,7 @@ final class EnvironmentScanner {
                 // 自定义酿造可能覆盖原版结果，因此只有纯原版配方表才提供这项虚拟能力。
                 // Custom brewing can override vanilla results. Offer virtual brewing only for the vanilla table.
                 if (station == WorkstationCapability.BREWING_STAND && !level.potionBrewing().getRecipes().isEmpty()) continue;
-                var endpoint = new WorkstationEndpoint(workstationEndpointId(level, pos, station), station, pos);
+                var endpoint = WorkstationEndpoint.observe(workstationEndpointId(level, pos, station), station, pos, level);
                 var availability = endpoint.availability(player);
                 if (availability == WorkstationEndpoint.Availability.AVAILABLE) workstations.add(endpoint);
                 else if (availability == WorkstationEndpoint.Availability.INACTIVE) inactiveStations |= station.bit();
@@ -149,7 +149,7 @@ final class EnvironmentScanner {
             // Reuse lock/usability checks; only idle, actually ticking vanilla furnaces provide processing capability.
             var cooking = FurnaceWorkstation.capability(level, pos);
             if (cooking != null && FurnaceWorkstation.ticking(level, pos) && FurnaceWorkstation.idle(level, pos)) {
-                workstations.add(new WorkstationEndpoint(workstationEndpointId(level, pos, cooking), cooking, pos));
+                workstations.add(WorkstationEndpoint.observe(workstationEndpointId(level, pos, cooking), cooking, pos, level));
             } else if (cooking != null && level.getWorldBorder().isWithinBounds(pos)) {
                 inactiveStations |= cooking.bit();
             }

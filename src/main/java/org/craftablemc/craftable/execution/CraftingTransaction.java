@@ -5,7 +5,6 @@ import java.util.Collections;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.stats.Stats;
@@ -26,6 +25,7 @@ import org.craftablemc.craftable.planner.CraftPlan;
 import org.craftablemc.craftable.recipe.FurnaceRecipe;
 import org.craftablemc.craftable.recipe.CraftingRecipes;
 import org.craftablemc.craftable.workstation.WorkstationCapability;
+import org.craftablemc.craftable.workstation.WorkstationEndpoint;
 
 /**
  * 唯一服务端整链提交器：同步提取、发布背包及可选余料实体，失败恢复本事务的前像。
@@ -46,9 +46,12 @@ final class CraftingTransaction {
         if (!CraftingService.validContext(player)) return CraftingResultCode.INVALID_CONTEXT;
         if (!plan.hasMaterialChange()) return CraftingResultCode.MISSING_INGREDIENTS;
         boolean timed = !timeCompression && plan.hasCooking();
-        var work = cookingWork(player, plan, snapshot);
-        if (work == null) return CraftingResultCode.ENVIRONMENT_CHANGED;
-        if (timed && !FurnaceJobs.canStart(player, work)) return CraftingResultCode.FURNACE_BUSY;
+        if (!player.serverLevel().dimension().equals(snapshot.dimension())) return CraftingResultCode.ENVIRONMENT_CHANGED;
+        var stations = new EnumMap<WorkstationCapability, WorkstationEndpoint>(WorkstationCapability.class);
+        var work = new ArrayList<FurnaceJobs.Work>();
+        var failure = cookingWork(player, plan, snapshot, stations, work);
+        if (failure != null) return failure;
+        if (timed && (failure = FurnaceJobs.startFailure(player, work)) != null) return failure;
         if (timed && !deferredFitsEmpty(player, plan)) return CraftingResultCode.NO_OUTPUT_SPACE;
         // 执行前再次检查端点/槽内容，不因规划和容量已通过就删除这一最终边界。
         // Recheck endpoints/slot values before execution; successful planning and fitting do not replace this final boundary.
@@ -87,10 +90,10 @@ final class CraftingTransaction {
                 markChanged(player, snapshot, plan);
                 var completed = plan.steps().stream().map(step -> new FurnaceJobs.CompletedStep(
                         step.recipe().id(), step.gridSize(), step.inputs(), step.output())).toList();
-                if (!FurnaceJobs.start(player, work, paid, produced, cookingRewards(plan), completed)) {
-                    failed = CraftingResultCode.FURNACE_BUSY;
-                    throw new Rejected();
-                }
+                if (!player.serverLevel().dimension().equals(snapshot.dimension())
+                        || stations.values().stream().anyMatch(endpoint -> !endpoint.isStillAvailable(player))) throw new Rejected();
+                failed = FurnaceJobs.submit(player, work, paid, produced, cookingRewards(plan), completed);
+                if (failed != CraftingResultCode.FURNACE_QUEUED) throw new Rejected();
                 return CraftingResultCode.FURNACE_QUEUED;
             }
             MainInventoryInsertion.publish(player.getInventory(), delivery);
@@ -152,25 +155,35 @@ final class CraftingTransaction {
                 && MainInventoryInsertion.fit(empty, maximum, paid, List.of(), false).failure() == null;
     }
 
-    private static List<FurnaceJobs.Work> cookingWork(ServerPlayer player, CraftPlan plan, EnvironmentSnapshot snapshot) {
-        var stations = new EnumMap<WorkstationCapability, BlockPos>(WorkstationCapability.class);
-        var result = new ArrayList<FurnaceJobs.Work>();
+    /** 仅在本次扫描授权的候选里选站，同单同能力复用一台。预览不持有工位。
+     * Pick from this scan's authorized endpoints. Each order binds one station per capability, never at preview. */
+    private static CraftingResultCode cookingWork(ServerPlayer player, CraftPlan plan, EnvironmentSnapshot snapshot,
+            EnumMap<WorkstationCapability, WorkstationEndpoint> stations, List<FurnaceJobs.Work> work) {
         for (var step : plan.steps()) {
             if (step.gridSize() != 1) continue;
             var station = CraftingRecipes.processingStation(step.recipe().value());
-            if (station == null) return null;
-            var furnace = FurnaceRecipe.of(step.recipe().value());
-            var position = stations.get(station);
-            if (position == null) {
-                position = snapshot.workstations().stream().filter(endpoint -> endpoint.capability() == station
-                                && endpoint.isStillAvailable(player)).map(endpoint -> endpoint.position())
-                        .findFirst().orElse(null);
-                if (position == null) return null;
-                stations.put(station, position);
+            if (station == null) return CraftingResultCode.ENVIRONMENT_CHANGED;
+            var selected = stations.get(station);
+            if (selected == null) {
+                boolean busy = (snapshot.inactiveStations() & station.bit()) != 0;
+                for (var endpoint : snapshot.workstations()) {
+                    if (endpoint.capability() != station) continue;
+                    var availability = endpoint.availability(player);
+                    if (availability == WorkstationEndpoint.Availability.HIDDEN) continue;
+                    if (availability == WorkstationEndpoint.Availability.INACTIVE || FurnaceJobs.reserved(player, endpoint)) {
+                        busy = true;
+                        continue;
+                    }
+                    selected = endpoint;
+                    break;
+                }
+                if (selected == null) return busy ? CraftingResultCode.FURNACE_BUSY : CraftingResultCode.ENVIRONMENT_CHANGED;
+                stations.put(station, selected);
             }
-            if (furnace != null) result.add(new FurnaceJobs.Work(position, station, furnace.ticks()));
+            var furnace = FurnaceRecipe.of(step.recipe().value());
+            if (furnace != null) work.add(new FurnaceJobs.Work(selected.position(), station, furnace.ticks()));
         }
-        return result;
+        return null;
     }
 
     private static List<FurnaceJobs.Reward> cookingRewards(CraftPlan plan) {

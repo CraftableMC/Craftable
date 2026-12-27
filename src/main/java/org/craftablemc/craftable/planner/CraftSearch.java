@@ -523,7 +523,8 @@ public final class CraftSearch {
                     if (denied != null) {
                         // 无已绑定炉料的假设路线不应掩盖已有配方的真实缺料。
                         // A hypothetical furnace route without its input in the ledger must not eclipse a concrete material deficit.
-                        if (candidate.furnace() != null && denied == CraftingResultCode.MISSING_WORKSTATION
+                        if (candidate.furnace() != null && (denied == CraftingResultCode.MISSING_WORKSTATION
+                                || denied == CraftingResultCode.FURNACE_BUSY)
                                 && !state.ledger.has(candidate.requirements().getFirst().ingredient())) continue;
                         blockedReason = denied;
                         continue;
@@ -872,17 +873,32 @@ public final class CraftSearch {
             return false;
         }
         int deficit = furnace.ticks() - heat;
-        options.sort(Comparator.comparingInt(taken -> {
-            int ticks = recipes.fuelTicks(furnace, taken.stack());
-            return fuelRank(ticks, deficit);
-        }));
+        var ranked = new ArrayList<FuelChoice>(options.size());
+        for (var fuel : options)
+            ranked.add(new FuelChoice(finish, fuel, fuelRank(recipes.fuelTicks(furnace, fuel.stack()), deficit)));
+        ranked.sort(null);
         var alternatives = new ArrayList<Consumer<State>>();
-        for (int i = 1; i < options.size() && canFork(state, alternatives.size()); i++) {
-            var fuel = options.get(i);
-            alternatives.add(s -> burnFuel(s, finish, fuel));
-        }
-        choose(state, s -> burnFuel(s, finish, options.getFirst()), alternatives);
+        for (int i = 1; i < ranked.size() && canFork(state, alternatives.size()); i++)
+            alternatives.add(ranked.get(i));
+        choose(state, ranked.getFirst(), alternatives);
         return false;
+    }
+
+    // 随搜索类型预加载排序和分支操作。每种燃料只算一次，同分保留账本顺序。
+    // Link with the search types at startup. Rank each option once and preserve ledger order on ties.
+    private final class FuelChoice implements Consumer<State>, Comparable<FuelChoice> {
+        private final Finish finish;
+        private final ResourceLedger.Taken fuel;
+        private final int rank;
+
+        FuelChoice(Finish finish, ResourceLedger.Taken fuel, int rank) {
+            this.finish = finish;
+            this.fuel = fuel;
+            this.rank = rank;
+        }
+
+        @Override public int compareTo(FuelChoice other) { return Integer.compare(rank, other.rank); }
+        @Override public void accept(State state) { burnFuel(state, finish, fuel); }
     }
 
     static int fuelRank(int ticks, int deficit) {
@@ -1145,7 +1161,7 @@ public final class CraftSearch {
         State copy() {
             State copy = new State(ledger.copy());
             copy.tasks.addAll(tasks);
-            grids.forEach((id, grid) -> copy.grids.put(id, grid.copy()));
+            for (var grid : grids.entrySet()) copy.grids.put(grid.getKey(), grid.getValue().copy());
             copy.results.putAll(results);
             copy.active.addAll(active);
             copy.steps.addAll(steps);

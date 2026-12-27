@@ -25,6 +25,9 @@ public final class RemoteServerSmoke {
     private static Object generation;
     private static boolean stopped;
     private static boolean suppliedFurnace;
+    private static final BlockPos PAUSED = CHEST.west(2);
+    private static net.neoforged.neoforge.common.ModConfigSpec.BooleanValue compression;
+    private static boolean originalCompression;
 
     @SubscribeEvent public static void tick(ServerTickEvent.Post event) {
         if (RUN.isEmpty() || stopped) return;
@@ -48,6 +51,30 @@ public final class RemoteServerSmoke {
             }
             started = System.nanoTime();
             Craftable.LOGGER.warn("REMOTE_SERVER READY run={}", RUN);
+        }
+        // 首次两次 C 的实际扣料核对后再备铁矿。让订单暂停，检查重连时能否收到同一份进度。
+        // Fund a timed order only after both stick debits. Pause it so reconnect must reproduce its progress exactly.
+        if (visits == 0 && server.getPlayerCount() == 1) {
+            var player = server.getPlayerList().getPlayers().getFirst();
+            if (player.getInventory().countItem(Items.STICK) == 8) try {
+                var level = player.serverLevel();
+                var chest = (ChestBlockEntity) level.getBlockEntity(CHEST);
+                if (compression == null) {
+                    if (!chest.isEmpty()) throw new AssertionError("Stick crafting left chest inputs");
+                    var spec = org.craftablemc.craftable.config.CraftableServerConfig.SPEC;
+                    compression = org.craftablemc.craftable.config.ConfigSettings.values(spec).stream()
+                            .filter(value -> value.getPath().getLast().equals("timeCompression"))
+                            .map(net.neoforged.neoforge.common.ModConfigSpec.BooleanValue.class::cast).findFirst().orElseThrow();
+                    originalCompression = compression.getRaw();
+                    compression.set(false);
+                    level.setBlockAndUpdate(PAUSED, Blocks.FURNACE.defaultBlockState());
+                    chest.setItem(0, new ItemStack(Items.RAW_IRON));
+                    chest.setItem(1, new ItemStack(Items.COAL));
+                } else if (chest.isEmpty()) {
+                    var station = (net.minecraft.world.level.block.entity.FurnaceBlockEntity) level.getBlockEntity(PAUSED);
+                    if (station.isEmpty()) station.setItem(0, new ItemStack(Items.DIRT));
+                }
+            } catch (Throwable failure) { fail(server, failure); return; }
         }
         if (visits == 1 && !suppliedFurnace && server.getPlayerCount() == 1) {
             var player = server.getPlayerList().getPlayers().getFirst();
@@ -113,6 +140,11 @@ public final class RemoteServerSmoke {
             int sticks = player.getInventory().countItem(Items.STICK);
             if (!chest.isEmpty() || sticks != (visits == 0 ? 8 : 9))
                 throw new AssertionError("Wrong settlement: chest=" + chest.getItem(0) + ", sticks=" + sticks);
+            if (visits == 0) {
+                if (compression == null || player.getInventory().countItem(Items.IRON_INGOT) != 0)
+                    throw new AssertionError("Timed order was not paused before disconnect");
+                compression.set(originalCompression);
+            }
             if (visits == 1) {
                 var inventory = player.getInventory();
                 if (!suppliedFurnace || inventory.countItem(Items.STONE) != 1 || inventory.countItem(Items.OAK_PLANKS) != 1
