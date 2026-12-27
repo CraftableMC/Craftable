@@ -18,7 +18,7 @@ import static org.craftablemc.craftable.client.SettingsUiAccess.*;
 final class SettingsFixture {
     /** 中文：仅测试批次拥有的精确快照，四态直接保留 Mode；不为产品新增偏好模型或存储入口。
      * English: An exact snapshot owned only by this test run; retain all four Modes directly, without adding a product preference model or storage entry. */
-    record Preferences(boolean recipeBookEnhancements, boolean detailedFailureFeedback, boolean unlockedOnly,
+    record Preferences(boolean recipeBookEnhancements, boolean mergeGroupedRecipes, boolean detailedFailureFeedback, boolean unlockedOnly,
             DirectPreparationPolicy.Mode partialMode, boolean allowSurplusDrops, int doublePressMillis) {}
 
     static Preferences preferences() {
@@ -33,6 +33,7 @@ final class SettingsFixture {
 
     private static Preferences preferences(ConfigSettings.Draft draft) {
         return new Preferences(draft.get(clientValue("presentation", "recipeBookEnhancements")),
+                draft.get(clientValue("presentation", "mergeGroupedRecipes")),
                 draft.get(clientValue("presentation", "detailedFailureFeedback")),
                 draft.get(clientValue("presentation", "unlockedOnly")),
                 draft.get(clientValue("crafting", "partialPolicy")),
@@ -45,6 +46,7 @@ final class SettingsFixture {
     static void savePreferences(Preferences preferences) {
         var draft = new ConfigSettings.Draft(CraftableClientConfig.SPEC);
         draft.set(clientValue("presentation", "recipeBookEnhancements"), preferences.recipeBookEnhancements());
+        draft.set(clientValue("presentation", "mergeGroupedRecipes"), preferences.mergeGroupedRecipes());
         draft.set(clientValue("presentation", "detailedFailureFeedback"), preferences.detailedFailureFeedback());
         draft.set(clientValue("presentation", "unlockedOnly"), preferences.unlockedOnly());
         draft.set(clientValue("crafting", "partialPolicy"), preferences.partialMode());

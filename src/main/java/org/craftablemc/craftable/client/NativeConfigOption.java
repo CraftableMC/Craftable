@@ -40,7 +40,7 @@ final class NativeConfigOption<T> {
     }
 
     private static int order(ModConfigSpec.ConfigValue<?> value) {
-        var order = List.of("recipeBookEnhancements", "unlockedOnly", "detailedFailureFeedback", "partialPolicy",
+        var order = List.of("recipeBookEnhancements", "mergeGroupedRecipes", "unlockedOnly", "detailedFailureFeedback", "partialPolicy",
                 "allowSurplusDrops", "doublePressMillis", "horizontalRadius", "verticalRadius", "includeEnderChest",
                 "directPreparationMode", "surplusDelivery", "maxCraftBatch", "maxPlanSteps", "timeCompression", "maxFurnaceBatches",
                 "directPreparationAllowedRecipes");

@@ -27,6 +27,8 @@ public final class CraftableClientConfig {
         return VALUES.recipeBookEnhancements.get();
     }
 
+    public static boolean mergeGroupedRecipes() { return VALUES.mergeGroupedRecipes.get(); }
+
     public static boolean detailedFailureFeedbackEnabled() {
         return VALUES.detailedFailureFeedback.get();
     }
@@ -41,6 +43,7 @@ public final class CraftableClientConfig {
 
     private static final class Values {
         private final ModConfigSpec.BooleanValue recipeBookEnhancements;
+        private final ModConfigSpec.BooleanValue mergeGroupedRecipes;
         private final ModConfigSpec.BooleanValue detailedFailureFeedback;
         private final ModConfigSpec.BooleanValue unlockedOnly;
         private final ModConfigSpec.EnumValue<DirectPreparationPolicy.Mode> partialPolicy;
@@ -56,6 +59,10 @@ public final class CraftableClientConfig {
                     .comment("Enable Craftable's current vanilla recipe-book entry points.")
                     .translation("config.craftable.client.recipe_book_enhancements")
                     .define("recipeBookEnhancements", true);
+            mergeGroupedRecipes = builder
+                    .comment("Cycle through different results in one recipe group. This only affects recipe book display.")
+                    .translation("config.craftable.client.merge_grouped_recipes")
+                    .define("mergeGroupedRecipes", true);
             detailedFailureFeedback = builder
                     .comment("Show the specific server result when a create request fails.")
                     .translation("config.craftable.client.detailed_failure_feedback")
