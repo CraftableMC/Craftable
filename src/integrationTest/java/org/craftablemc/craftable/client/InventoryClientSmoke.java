@@ -56,9 +56,12 @@ public final class InventoryClientSmoke {
         OPEN_NO_TABLE_INVENTORY,
         VERIFY_MISSING_WORKSTATION,
         VERIFY_NO_TABLE_DETAILS,
+        CAPTURE_RECIPE_TABS,
+        CAPTURE_BADGES,
         STRESS_RECIPE_BOOK,
         OPEN_WORKBENCH,
         SETUP_WORKBENCH_BOOK,
+        OPEN_UNLEARNED_DETAILS,
         SELECT_WORKBENCH_GHOST,
         VERIFY_WORKBENCH_GHOST,
         VERIFY_WORKBENCH_PREVIEW,
@@ -194,6 +197,20 @@ public final class InventoryClientSmoke {
                 if (!book.isVisible()) book.toggleVisibility();
                 ((RecipeBookComponentAccessor) book).craftable$getSearchBox().setValue(Items.STICK.getDescription().getString());
                 book.recipesUpdated();
+                // 在首次资源回包前检查真实按钮。未计算不能借用缺料回退值。
+                // Observe the first real button before its resource reply. Missing evidence is not a shortage.
+                var first = button(STICK);
+                var state = ClientRecipeStatusStore.lifecycle(STICK);
+                var lines = first.getTooltipText();
+                Craftable.LOGGER.warn("BOOK_FIRST_OPEN lifecycle={} display={} text={}", state,
+                        ClientRecipeStatusStore.hasDisplay(STICK), lines.stream().map(line -> line.getString()).toList());
+                if (state == ClientRecipeStatusStore.Lifecycle.PENDING && !ClientRecipeStatusStore.hasDisplay(STICK)) {
+                    require(lines.stream().anyMatch(line -> line.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents t
+                                    && t.getKey().equals("tooltip.craftable.pending"))
+                            && lines.stream().noneMatch(line -> line.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents t
+                                    && t.getKey().equals("tooltip.craftable.blocked_reason")),
+                            "First pending button reported a material shortage");
+                }
                 advance(Step.VERIFY_CHEST_PREVIEW);
             } else if (step == Step.VERIFY_CHEST_PREVIEW) {
                 var bamboo = ResourceLocation.withDefaultNamespace("stick_from_bamboo_item");
@@ -215,10 +232,8 @@ public final class InventoryClientSmoke {
                 if (bambooKnown) require(ClientRecipeStatusStore.reason(bamboo) == CraftingResultCode.MISSING_INGREDIENTS,
                         "Absent bamboo preview: " + ClientRecipeStatusStore.reason(bamboo));
                 if (age <= 80 && (!oakKnown || !bambooKnown)) return;
-                var button = button();
-                // 首个搜索结论在上面立即检查。原版集合要到下一次合并渲染时才更新，仍受同一等待上限约束。
-                // Check first search verdicts above. The vanilla collection updates in a later render pass within this same deadline.
-                if (age <= 80 && !button.getCollection().hasCraftable()) return;
+                var button = button(STICK);
+                if (age <= 80 && !bookFrameCurrent()) return;
                 Craftable.LOGGER.warn("INVENTORY_CLIENT stick status={} reason={} lifecycle={} generation={} searches={} slices={} builds={} bamboo={}/{}",
                         RecipeButtonTargetResolver.status(button), ClientRecipeStatusStore.reason(STICK),
                         ClientRecipeStatusStore.lifecycle(STICK), ClientRecipeStatusStore.revision(),
@@ -264,8 +279,7 @@ public final class InventoryClientSmoke {
                 advance(Step.VERIFY_REPEAT_CRAFT_AND_FILTER);
             } else if (step == Step.VERIFY_REPEAT_CRAFT_AND_FILTER && age > 40) {
                 if (!repeatCraft.tick(mc)) return;
-                require(button().getCollection().hasCraftable(), "Craftable filter removed chest recipe");
-                Screenshot.grab(mc.gameDirectory, "inventory-smoke-filtered.png", mc.getMainRenderTarget(), ignored -> {});
+                require(button(STICK).getCollection().hasCraftable(), "Craftable filter removed chest recipe");
                 mc.getSingleplayerServer().execute(() -> mc.getSingleplayerServer().overworld().setBlockAndUpdate(TABLE, Blocks.AIR.defaultBlockState()));
                 advance(Step.OPEN_NO_TABLE_INVENTORY);
             } else if (step == Step.OPEN_NO_TABLE_INVENTORY && mc.player.containerMenu == mc.player.inventoryMenu && age > 20) {
@@ -278,7 +292,7 @@ public final class InventoryClientSmoke {
                 advance(Step.VERIFY_MISSING_WORKSTATION);
             } else if (step == Step.VERIFY_MISSING_WORKSTATION && age > 80) {
                 require(mc.screen instanceof InventoryScreen, "No-table menu was not vanilla 2x2");
-                var button = button();
+                var button = button(ResourceLocation.withDefaultNamespace("diamond_pickaxe"));
                 require(RecipeButtonTargetResolver.status(button) == CraftingStatus.BLOCKED, "Pickaxe not blocked without table");
                 require(ClientRecipeStatusStore.reason(RecipeButtonTargetResolver.preferredRecipe(button).id())
                         == org.craftablemc.craftable.api.CraftingResultCode.MISSING_WORKSTATION, "Missing workstation reason lost");
@@ -301,12 +315,49 @@ public final class InventoryClientSmoke {
                         "Read-only detail changed the 2x2 grid");
                 Screenshot.grab(mc.gameDirectory, "inventory-smoke-no-table.png", mc.getMainRenderTarget(), ignored -> {});
                 closeDetails(mc);
+                BookTabsChecks.verify();
                 var book = RecipeBookProjection.component(mc.screen);
                 if (!book.isVisible()) book.toggleVisibility();
-                advance(Step.STRESS_RECIPE_BOOK);
+                ((RecipeBookComponentAccessor) book).craftable$getSearchBox().setValue("");
+                book.recipesUpdated();
+                BookBrowsingChecks.clickAll(book);
+                advance(Step.CAPTURE_RECIPE_TABS);
+            } else if (step == Step.CAPTURE_RECIPE_TABS && age > 8) {
+                var book = RecipeBookProjection.component(mc.screen);
+                switch (age) {
+                    case 9 -> {
+                        BookBrowsingChecks.verifyDirectory(book);
+                        Screenshot.grab(mc.gameDirectory, "inventory-smoke-book-tabs.png", mc.getMainRenderTarget(), ignored -> {});
+                        BookBrowsingChecks.addOverflow(book);
+                    }
+                    case 15 -> {
+                        Screenshot.grab(mc.gameDirectory, "inventory-smoke-book-many.png", mc.getMainRenderTarget(), ignored -> {});
+                        var next = BookBrowsingChecks.nextArrow(book);
+                        RecipeChoiceChecks.point(next.left() + next.width() / 2, next.top() + next.height() / 2);
+                    }
+                    case 21 -> {
+                        Screenshot.grab(mc.gameDirectory, "inventory-smoke-book-hover.png", mc.getMainRenderTarget(), ignored -> {});
+                        BookBrowsingChecks.turn(book, 1);
+                        RecipeChoiceChecks.point(1, 1);
+                    }
+                    case 27 -> {
+                        Screenshot.grab(mc.gameDirectory, "inventory-smoke-book-last.png", mc.getMainRenderTarget(), ignored -> {});
+                        BookBrowsingChecks.turn(book, -1);
+                        BookBrowsingChecks.restoreDirectory(book);
+                        advance(Step.CAPTURE_BADGES);
+                    }
+                }
+            } else if (step == Step.CAPTURE_BADGES) {
+                if (BookBadgeChecks.capture(mc)) {
+                    BookFilterChecks.verify(mc);
+                    advance(Step.STRESS_RECIPE_BOOK);
+                }
             } else if (step == Step.STRESS_RECIPE_BOOK) {
                 stressRecipeBook(mc);
-                if (age > 200) advance(Step.OPEN_WORKBENCH);
+                if (age > 200) {
+                    BookBrowsingChecks.clickAll(RecipeBookProjection.component(mc.screen));
+                    advance(Step.OPEN_WORKBENCH);
+                }
             } else if (step == Step.OPEN_WORKBENCH) {
                 mc.player.closeContainer();
                 mc.getSingleplayerServer().execute(() -> {
@@ -321,6 +372,12 @@ public final class InventoryClientSmoke {
                 var sword = mc.level.getRecipeManager().byKey(DIAMOND_SWORD).orElseThrow();
                 require(!mc.player.getRecipeBook().contains(sword), "Locked-recipe fallback fixture started with a learned sword");
                 var button = searchSword(book);
+                require(screen.mouseClicked(button.getX() + 5, button.getY() + 5, 0) && !CraftingPlanOverlay.active()
+                        && ghostRecipe(book).getRecipe() == null, "Click reached a replacement before its first frame");
+                advance(Step.OPEN_UNLEARNED_DETAILS);
+            } else if (step == Step.OPEN_UNLEARNED_DETAILS && age > 5 && mc.screen instanceof CraftingScreen screen) {
+                var book = screen.getRecipeBookComponent();
+                var button = button(DIAMOND_SWORD);
                 require(screen.mouseClicked(button.getX() + 5, button.getY() + 5, 0) && CraftingPlanOverlay.active(),
                         "An unlearned fitting recipe did not open details");
                 require(ghostRecipe(book).getRecipe() == null, "An unlearned recipe placed a native ghost");
@@ -336,6 +393,7 @@ public final class InventoryClientSmoke {
                 // 同一配方解锁后，真正的原版放置请求应返回合成格虚影。
                 // Once learned, the same recipe should get a ghost through the actual vanilla placement request.
                 var button = searchSword(screen.getRecipeBookComponent());
+                if (((RecipeBookBrowser.Rotation) button).craftable$frame() == null) return;
                 require(screen.mouseClicked(button.getX() + 5, button.getY() + 5, 0) && !CraftingPlanOverlay.active(),
                         "A learned fitting recipe left the native ghost path");
                 advance(Step.VERIFY_WORKBENCH_GHOST);
@@ -347,7 +405,7 @@ public final class InventoryClientSmoke {
                 searchSticks(screen.getRecipeBookComponent());
                 advance(Step.VERIFY_WORKBENCH_PREVIEW);
             } else if (step == Step.VERIFY_WORKBENCH_PREVIEW && age > 60) {
-                require(button().getCollection().hasCraftable(), "Physical workbench did not receive enhanced chest state");
+                require(button(STICK).getCollection().hasCraftable(), "Physical workbench did not receive enhanced chest state");
                 Screenshot.grab(mc.gameDirectory, "inventory-smoke-workbench.png", mc.getMainRenderTarget(), ignored -> {});
                 PacketDistributor.sendToServer(new CreateRecipeRequestPayload(STICK, ClientRequestSequence.next(), -1, true, org.craftablemc.craftable.planner.CraftRequest.PartialPolicy.EXPLICIT_SAFE));
                 advance(Step.VERIFY_WORKBENCH_CREATE);
@@ -502,6 +560,7 @@ public final class InventoryClientSmoke {
                 mc.stop();
             }
         } catch (Throwable failure) {
+            try { repeatCraft.close(); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             try { lateConfirmation.close(); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             try { furnaceProgress.close(); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             try { orders.close(mc); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
@@ -528,7 +587,16 @@ public final class InventoryClientSmoke {
     @SubscribeEvent public static void toastAdded(ToastAddEvent event) {
         if (step == Step.VERIFY_FEEDBACK_TOAST) feedbackToast.added(event.getToast());
     }
+    private static long renderedBookRevision = -1;
+    // 求解在 tick 内发布结论。数量、颜色和按键目标要等同一帧画出来再一起核对。
+    // A verdict can arrive between frames. Check yield, color and input against the same actual draw.
+    static boolean bookFrameCurrent() {
+        return renderedBookRevision == ClientRecipeStatusStore.presentationRevision();
+    }
+
     @SubscribeEvent public static void frameRendered(RenderFrameEvent.Post event) {
+        if (ClientTestRun.enabledFor("inventory") && !Minecraft.getInstance().options.hideGui)
+            renderedBookRevision = ClientRecipeStatusStore.presentationRevision();
         if (step == Step.VERIFY_FEEDBACK_TOAST && !Minecraft.getInstance().options.hideGui) feedbackToast.rendered();
         if (step == Step.VERIFY_FURNACE_PROGRESS && !Minecraft.getInstance().options.hideGui) furnaceProgress.rendered();
         if (step == Step.VERIFY_MULTIPLE_ORDERS && !Minecraft.getInstance().options.hideGui) orders.rendered();
@@ -553,7 +621,7 @@ public final class InventoryClientSmoke {
         Minecraft.getInstance().player.getRecipeBook().setFiltering(RecipeBookType.CRAFTING, false);
         ((RecipeBookComponentAccessor) book).craftable$getSearchBox().setValue(Items.DIAMOND_SWORD.getDescription().getString());
         book.recipesUpdated();
-        var button = button();
+        var button = button(DIAMOND_SWORD);
         require(button.getRecipe() != null && button.getRecipe().id().equals(DIAMOND_SWORD), "Diamond sword recipe was not visible");
         return button;
     }
@@ -578,39 +646,35 @@ public final class InventoryClientSmoke {
         book.recipesUpdated();
     }
     private static void require(boolean condition, String description) { if (!condition) throw new AssertionError(description); }
-    @SuppressWarnings("unchecked")
     private static void stressRecipeBook(Minecraft mc) throws ReflectiveOperationException {
         var book = RecipeBookProjection.component(mc.screen);
         var accessor = (RecipeBookComponentAccessor) book;
-        // 中文：反射限于开发夹具，用集合重绑后残留的前动画帧索引重现历史越界反例。
-        // Reflection is confined to this development-only harness. Deliberately
-        // reproduce a previous animation frame's index after a collection rebind.
-        var tabsField = net.minecraft.client.gui.screens.recipebook.RecipeBookComponent.class.getDeclaredField("tabButtons");
-        tabsField.setAccessible(true);
-        var tabs = (java.util.List<net.minecraft.client.gui.screens.recipebook.RecipeBookTabButton>) tabsField.get(book);
         accessor.craftable$getSearchBox().setValue(age % 5 == 0 ? Items.STICK.getDescription().getString() : "");
         mc.player.getRecipeBook().setFiltering(RecipeBookType.CRAFTING, age % 3 == 0);
         book.recipesUpdated();
-        var tab = tabs.get(age % tabs.size());
-        if (tab.visible) book.mouseClicked(tab.getX() + 5, tab.getY() + 5, 0);
+        BookBrowsingChecks.stressTab(book, age);
+        // 中文：反射限于开发夹具，用集合重绑后残留的前动画帧索引重现历史越界反例。
+        // Reflection is confined to this development-only harness. Deliberately
+        // reproduce a previous animation frame's index after a collection rebind.
         var indexField = RecipeButton.class.getDeclaredField("currentIndex");
         indexField.setAccessible(true);
         for (var button : ((RecipeBookPageAccessor) accessor.craftable$getRecipeBookPage()).craftable$getButtons()) {
             if (!button.visible) continue;
             indexField.setInt(button, 9);
             RecipeButtonTargetResolver.status(button);
-            RecipeButtonTargetResolver.lifecycle(button);
+            button.getRecipe();
             RecipeButtonTargetResolver.preferredRecipe(button);
             button.getRecipe();
             indexField.setInt(button, 3);
             button.getTooltipText();
         }
     }
-    private static RecipeButton button() {
+    static RecipeButton button(ResourceLocation id) {
         var book = RecipeBookProjection.component(Minecraft.getInstance().screen);
         require(book != null, "No recipe book");
         var page = ((RecipeBookComponentAccessor) book).craftable$getRecipeBookPage();
-        return ((RecipeBookPageAccessor) page).craftable$getButtons().stream().filter(b -> b.visible).findFirst()
-                .orElseThrow(() -> new AssertionError("No visible recipe button"));
+        return ((RecipeBookPageAccessor) page).craftable$getButtons().stream().filter(b -> b.visible
+                && b.getCollection().getRecipes().stream().anyMatch(recipe -> recipe.id().equals(id))).findFirst()
+                .orElseThrow(() -> new AssertionError("No visible recipe button for " + id));
     }
 }

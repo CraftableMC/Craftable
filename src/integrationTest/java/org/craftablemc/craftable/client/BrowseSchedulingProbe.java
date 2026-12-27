@@ -102,7 +102,14 @@ public final class BrowseSchedulingProbe {
         ++ticks;
         for (var id : ids) if (ClientRecipeStatusStore.computed(id)) finishes.putIfAbsent(id, ticks);
         if (ticks < (renewalProbe ? 40 : 400)) return;
-        check(finishes.size() == ids.size(), "Hidden range did not finish under foreground churn");
+        if (finishes.size() != ids.size()) {
+            var pending = ids.stream().filter(id -> !finishes.containsKey(id)).toList();
+            throw new AssertionError("Hidden range did not finish under foreground churn: renewal=" + renewalProbe
+                    + " ticks=" + ticks + " completed=" + finishes.size() + "/" + ids.size()
+                    + " hiddenSlices=" + (ClientBrowsePlanner.hiddenSlices() - firstHidden)
+                    + " foregroundSlices=" + (ClientBrowsePlanner.foregroundSlices() - firstForeground)
+                    + " head=" + headTicks + " maxWait=" + maxWait + " firstPending=" + pending.stream().limit(6).toList());
+        }
         check(ClientBrowsePlanner.hiddenSlices() > firstHidden, "Pressure test never dispatched hidden work");
         if (renewalProbe) check(hiddenWhileExpired > 0, "A waiting detail intent starved hidden work during lease renewal");
         long unknown = ids.stream().filter(id -> ClientRecipeStatusStore.reason(id)

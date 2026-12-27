@@ -38,6 +38,7 @@ import org.craftablemc.craftable.client.mixin.RecipeBookPageAccessor;
 import org.craftablemc.craftable.client.recipebook.ClientBrowsePlanner;
 import org.craftablemc.craftable.client.recipebook.ClientBrowsePlanner.StationStatus;
 import org.craftablemc.craftable.client.recipebook.ClientRecipeStatusStore;
+import org.craftablemc.craftable.client.recipebook.RecipeBookBrowser;
 import org.craftablemc.craftable.client.recipebook.RecipeBookProjection;
 import org.craftablemc.craftable.client.recipebook.RecipeBookInputHandler;
 import org.craftablemc.craftable.client.recipebook.RecipeButtonTargetResolver;
@@ -70,6 +71,7 @@ final class FurnaceProgressScenario {
     private static final ResourceLocation BLAST = ResourceLocation.withDefaultNamespace("iron_ingot_from_blasting_raw_iron");
     private static final ResourceLocation COOK_AT_CAMPFIRE = ResourceLocation.withDefaultNamespace("cooked_beef_from_campfire_cooking");
     private Phase phase = Phase.SETUP;
+    private boolean sawDecompression;
     private int age, frames, closedElapsed, renderedWorkstations;
     private Screen renderedScreen;
     private boolean queueObserved, deliveryObserved;
@@ -139,8 +141,16 @@ final class FurnaceProgressScenario {
                 require(mc.screen instanceof InventoryScreen && mc.player.containerMenu == mc.player.inventoryMenu,
                         "Furnace-only recipe book replaced the vanilla 2x2 menu");
                 var button = routeButton(mc, SMELT);
-                require(button != null && RecipeButtonTargetResolver.status(button) == CraftingStatus.CRAFTABLE,
-                        "Supported furnace root was absent or blocked with raw iron and fuel");
+                require(button != null, "Supported furnace root was absent with raw iron and fuel");
+                if (!InventoryClientSmoke.bookFrameCurrent()) {
+                    Craftable.LOGGER.info("FURNACE_BOOK before draw target={} verdict={} revision={}",
+                            button.getRecipe().id(), ClientRecipeStatusStore.reason(SMELT), ClientRecipeStatusStore.presentationRevision());
+                    return false;
+                }
+                Craftable.LOGGER.info("FURNACE_BOOK after draw target={} verdict={} revision={}",
+                        button.getRecipe().id(), ClientRecipeStatusStore.reason(SMELT), ClientRecipeStatusStore.presentationRevision());
+                require(RecipeButtonTargetResolver.status(button) == CraftingStatus.CRAFTABLE,
+                        "Supported furnace root was blocked with raw iron and fuel");
                 var book = RecipeBookProjection.component(mc.screen);
                 var collection = button.getCollection();
                 // 同一产物跨类型只占一个按钮，刷新后也保留路线和按钮位置。
@@ -164,6 +174,8 @@ final class FurnaceProgressScenario {
                 if (frames < 2) return false;
                 var button = routeButton(mc, SMELT);
                 require(button != null && button.getCollection().hasCraftable(), "Craftable-only filter removed the furnace root");
+                require(button.isOnlyOption() && SMELT.equals(button.getRecipe().id()), "Filtered iron should show only raw iron smelting");
+                shot(mc, "recipe-filtered");
                 var book = RecipeBookProjection.component(mc.screen);
                 var search = ((RecipeBookComponentAccessor) book).craftable$getSearchBox();
                 require(book.mouseClicked(search.getX() + 90, search.getY() + 2, 0), "Could not restore all-recipes filter");
@@ -174,10 +186,31 @@ final class FurnaceProgressScenario {
                 if (frames < 2) return false;
                 var button = routeButton(mc, SMELT);
                 require(button != null && button.getRecipe() != null, "Merged iron ingot button disappeared");
-                // 等原版实际轮播到另一条路线，再验证左键采用绿色状态所指的熔炼路线。
-                // Wait for real rotation to another route, then verify that left click uses the smelt represented by the green state.
-                if (button.getRecipe().id().equals(SMELT) || ClientRecipeStatusStore.reason(SMELT) != CraftingResultCode.CREATED)
+                // 左键跟随原版当前做法。先看铁块分解的 9 个产出，再切到熔炉，C 始终只选可行的熔炼。
+                // Left click follows the vanilla frame. Check the nine-ingot route before smelting. C stays funded.
+                if (ClientRecipeStatusStore.reason(SMELT) != CraftingResultCode.CREATED) return false;
+                var rotation = (RecipeBookBrowser.Rotation) button;
+                var frame = rotation.craftable$frame();
+                if (frame == null) return false;
+                require(!button.isOnlyOption() && frame.recipe().id().equals(SMELT)
+                        && frame.output().getCount() == 1, "Iron rotation switched the shortcut or its yield");
+                if (!sawDecompression) {
+                    var block = ResourceLocation.withDefaultNamespace("iron_ingot_from_iron_block");
+                    if (!frame.displayed().id().equals(block)) {
+                        rotation.craftable$show(block);
+                        return false;
+                    }
+                    require(button.getRecipe().value().getResultItem(mc.level.registryAccess()).getCount() == 9,
+                            "Iron block frame did not return its nine-ingot route");
+                    sawDecompression = true;
+                    shot(mc, "recipe-block");
+                    rotation.craftable$show(SMELT);
                     return false;
+                }
+                if (!button.getRecipe().id().equals(SMELT)) {
+                    rotation.craftable$show(SMELT);
+                    return false;
+                }
                 var book = RecipeBookProjection.component(mc.screen);
                 var page = ((RecipeBookComponentAccessor) book).craftable$getRecipeBookPage();
                 // 多路线按钮以前会打开小窗并截获下一次点击。先走真实右键，再检查炉类左键。
@@ -188,12 +221,13 @@ final class FurnaceProgressScenario {
                         .map(TranslatableContents::getKey).toList();
                 require(tooltipKeys.contains("tooltip.craftable.recipe_details") && !tooltipKeys.contains("gui.recipebook.moreRecipes"),
                         "Merged button did not replace the vanilla popup hint with its details shortcut");
-                book.mouseClicked(button.getX() + 5, button.getY() + 5, 1);
+                require(book.mouseClicked(button.getX() + 5, button.getY() + 5, 1)
+                        && book.mouseClicked(button.getX() + 5, button.getY() + 5, 1), "Could not toggle iron favorite twice");
                 require(!vanillaPopup(page).isVisible() && !CraftingPlanOverlay.active(),
                         "Enhanced recipe book right click opened a route popup or details");
                 require(book.mouseClicked(button.getX() + 5, button.getY() + 5, 0), "Furnace root left click was not routed");
                 require(page.getLastClickedRecipe() != null && page.getLastClickedRecipe().id().equals(SMELT),
-                        "Merged button left click used an unavailable rotating route");
+                        "Left click did not follow the displayed furnace route");
                 require(CraftingPlanOverlay.active() && !vanillaPopup(page).isVisible(),
                         "Furnace left click did not open details without the native popup");
                 next(Phase.LEFT_CLICK);
@@ -724,6 +758,7 @@ final class FurnaceProgressScenario {
             case REQUEST -> {
                 if (frames < 2 || !(mc.screen instanceof InventoryScreen) || !ClientBrowsePlanner.ready()
                         || ClientRecipeStatusStore.reason(SMELT) != CraftingResultCode.CREATED) return false;
+                if (!InventoryClientSmoke.bookFrameCurrent()) return false;
                 var button = routeButton(mc, SMELT);
                 require(button != null && RecipeButtonTargetResolver.preferredRecipe(button).id().equals(SMELT), "Furnace C target disappeared");
                 pressCreate(mc, button);
@@ -831,7 +866,8 @@ final class FurnaceProgressScenario {
             }
             case CAMPFIRE_BROWSE -> {
                 if (frames < 2 || ClientBrowsePlanner.availableWorkstations() != WorkstationCapability.CAMPFIRE.bit()
-                        || ClientRecipeStatusStore.reason(COOK_AT_CAMPFIRE) != CraftingResultCode.CREATED) return false;
+                        || ClientRecipeStatusStore.reason(COOK_AT_CAMPFIRE) != CraftingResultCode.CREATED
+                        || !InventoryClientSmoke.bookFrameCurrent()) return false;
                 var button = routeButton(mc, COOK_AT_CAMPFIRE);
                 require(button != null && RecipeButtonTargetResolver.status(button) == CraftingStatus.CRAFTABLE,
                         "Cooked beef was absent or blocked with only a lit campfire and raw beef");

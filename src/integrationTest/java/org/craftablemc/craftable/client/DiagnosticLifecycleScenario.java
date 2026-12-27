@@ -81,7 +81,7 @@ final class DiagnosticLifecycleScenario {
         var scheduler = save(ClientBrowsePlanner.class, "front", "background", "detail", "retainedRequest",
                 "retainedResult", "closure", "policy", "searches");
         var verdicts = save(ClientRecipeStatusStore.class, "STATUSES", "DISPLAY", "drops", "policy", "revision",
-                "authorityRevision", "presentationRevision", "local", "authorized", "retainedBytes", "displayBytes");
+                "authorityRevision", "presentationRevision", "local", "authorized", "retainedBytes", "displayBytes", "largestSuccessCost");
         try {
             set(ClientBrowsePlanner.class, null, "front", null);
             set(ClientBrowsePlanner.class, null, "background", null);

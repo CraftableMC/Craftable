@@ -1,19 +1,22 @@
 package org.craftablemc.craftable.client;
 
 import java.lang.reflect.Field;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
-import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.client.gui.screens.recipebook.RecipeBookComponent;
 import net.minecraft.client.gui.screens.recipebook.RecipeButton;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.inventory.RecipeBookType;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.crafting.RecipeHolder;
@@ -21,6 +24,7 @@ import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.neoforged.neoforge.client.event.ScreenEvent;
+import net.neoforged.neoforge.common.ModConfigSpec;
 import net.neoforged.neoforge.common.NeoForge;
 import org.craftablemc.craftable.Craftable;
 import org.craftablemc.craftable.api.CraftingResultCode;
@@ -29,6 +33,7 @@ import org.craftablemc.craftable.client.menu.AmbientInventoryScreen;
 import org.craftablemc.craftable.client.mixin.RecipeBookComponentAccessor;
 import org.craftablemc.craftable.client.mixin.RecipeBookPageAccessor;
 import org.craftablemc.craftable.client.recipebook.*;
+import org.craftablemc.craftable.config.CraftableClientConfig;
 import org.craftablemc.craftable.execution.CraftingService;
 import org.craftablemc.craftable.network.CraftingDetailPayloads;
 import org.craftablemc.craftable.planner.CraftRequest;
@@ -42,6 +47,15 @@ final class OutputVariantScenario {
         CONFIGURE_VARIANT_RESOURCES,
         OPEN_INVENTORY,
         SEARCH_BOAT_VARIANTS,
+        CHECK_SEPARATE_OUTPUTS,
+        CHECK_EXACT_SEARCH,
+        CHECK_SPLIT_BADGE,
+        CHECK_FAVORITE,
+        CHECK_MERGED_SEARCH,
+        CHECK_GROUP_BIRCH,
+        CHECK_GROUP_OAK,
+        REMOVE_FAVORITE,
+        CHECK_REMOVED_BADGE,
         CAPTURE_OTHER_VARIANT_COLOR,
         CLEAR_VARIANT_RESOURCES,
         CAPTURE_BLOCKED_COLOR,
@@ -69,6 +83,9 @@ final class OutputVariantScenario {
     private boolean captured;
     private AssertionError captureFailure;
     private int alternativePixel;
+    private ModConfigSpec.BooleanValue mergeOption;
+    private boolean originalMerge;
+    private final Map<Item, Boolean> originalFavorites = new LinkedHashMap<>();
 
     boolean tick(Minecraft mc) throws Exception {
         try { return advance(mc); }
@@ -82,6 +99,10 @@ final class OutputVariantScenario {
         if (captureFailure != null) throw captureFailure;
         if (++age > 600) throw new AssertionError("Variant timeout phase=" + phase);
         if (phase == Phase.CONFIGURE_VARIANT_RESOURCES) {
+            mergeOption = CraftableClientConfig.SPEC.getValues().get(List.of("presentation", "mergeGroupedRecipes"));
+            originalMerge = mergeOption.get();
+            require(mergeOption.getDefault(), "The default must rotate grouped products");
+            mergeOption.set(false);
             mc.setScreen(null);
             mc.getSingleplayerServer().execute(() -> {
                 var p = mc.getSingleplayerServer().getPlayerList().getPlayer(mc.player.getUUID());
@@ -105,35 +126,136 @@ final class OutputVariantScenario {
             mc.player.getRecipeBook().setFiltering(RecipeBookType.CRAFTING, false);
             mc.getConnection().send(new net.minecraft.network.protocol.game.ServerboundRecipeBookChangeSettingsPacket(
                     RecipeBookType.CRAFTING, true, false));
-            var access = (RecipeBookComponentAccessor) book;
-            access.craftable$getSearchBox().setValue(Items.OAK_BOAT.getDescription().getString());
-            access.craftable$getSearchBox().setFocused(false);
+            search(book, "boat");
+            BookBrowsingChecks.clickAll(book);
+            next(Phase.CHECK_SEPARATE_OUTPUTS); return false;
+        }
+        if (phase == Phase.CHECK_SEPARATE_OUTPUTS && age > 10) {
+            var book = RecipeBookProjection.component(mc.screen);
+            var boats = visibleButtons(book);
+            if (!captured && captureListener == null) BookBrowsingChecks.verifyDemand(book, "boat-split");
+            for (var id : List.of(OAK, BIRCH, SPRUCE)) {
+                var matching = boats.stream().filter(b -> b.getCollection().getRecipes().stream()
+                        .anyMatch(recipe -> recipe.id().equals(id))).toList();
+                require(matching.size() == 1, "Expected one visible button for " + id);
+                checkSingleFrame(matching.getFirst(), id);
+            }
+            if (!captureChoicePage("recipe-book-boat-separated")) return false;
+            // 改变显示方式时仍留在刚才看的白桦木船上，切回后不丢成员。
+            // Preserve the exact hovered product across split/group changes.
+            hover(mc, boatButton(mc));
+            mergeOption.set(true);
             book.recipesUpdated();
-            var tabs = (List<?>) read(book, "tabButtons");
-            var tab = (AbstractWidget) tabs.getFirst();
-            book.mouseClicked(tab.getX() + 5, tab.getY() + 5, 0);
+            require(boatButton(mc).getRecipe().id().equals(BIRCH), "Grouping silently changed the hovered boat");
+            mergeOption.set(false);
+            book.recipesUpdated();
+            search(book, BIRCH.toString());
+            next(Phase.CHECK_EXACT_SEARCH); return false;
+        }
+        if (phase == Phase.CHECK_EXACT_SEARCH && age > 5) {
+            var book = RecipeBookProjection.component(mc.screen);
+            var birch = onlyBirch(book);
+            if ((float) read(birch, "animationTime") > 0) return false;
+            for (var item : List.of(Items.BIRCH_BOAT, Items.OAK_BOAT)) {
+                var output = new ItemStack(item);
+                boolean saved = RecipeFavorites.contains(output);
+                originalFavorites.put(item, saved);
+                if (saved) require(RecipeFavorites.toggle(output), "Cannot prepare favorite fixture");
+            }
+            toggleFavorite(book, birch, true);
+            captureBadge(mc, birch, BIRCH, true, "recipe-book-star-split");
+            next(Phase.CHECK_SPLIT_BADGE); return false;
+        }
+        if (phase == Phase.CHECK_SPLIT_BADGE && captured) {
+            captured = false;
+            BookBrowsingChecks.clickFavorites(RecipeBookProjection.component(mc.screen));
+            next(Phase.CHECK_FAVORITE); return false;
+        }
+        if (phase == Phase.CHECK_FAVORITE && age > 5) {
+            var book = RecipeBookProjection.component(mc.screen);
+            onlyBirch(book);
+            if (!captured && captureListener == null) BookBrowsingChecks.verifyDemand(book, "birch-favorite");
+            if (!captureChoicePage("recipe-book-birch-favorite")) return false;
+            mergeOption.set(true);
+            book.recipesUpdated();
+            next(Phase.CHECK_MERGED_SEARCH); return false;
+        }
+        if (phase == Phase.CHECK_MERGED_SEARCH && age > 5) {
+            // 先过滤再轮播。只匹配白桦木船时，即使开启合并也不能混进其他材质。
+            // Group after filtering. A birch-only match must never rotate through other boat materials.
+            var book = RecipeBookProjection.component(mc.screen);
+            if (!ClientBrowsePlanner.ready() || ClientRecipeStatusStore.lifecycle(BIRCH) != ClientRecipeStatusStore.Lifecycle.KNOWN)
+                return false;
+            mc.player.getRecipeBook().setFiltering(RecipeBookType.CRAFTING, true);
+            book.recipesUpdated();
+            onlyBirch(book);
+            mc.player.getRecipeBook().setFiltering(RecipeBookType.CRAFTING, false);
+            book.recipesUpdated();
+            BookBrowsingChecks.clickAll(book);
+            search(book, "boat");
+            next(Phase.CHECK_GROUP_BIRCH); return false;
+        }
+        if (phase == Phase.CHECK_GROUP_BIRCH || phase == Phase.CHECK_GROUP_OAK) {
+            var button = boatButton(mc);
+            if (!captured) {
+                if (captureListener != null || (float) read(button, "animationTime") > 0) return false;
+                boolean birch = phase == Phase.CHECK_GROUP_BIRCH;
+                captureBadge(mc, button, birch ? BIRCH : OAK, birch,
+                        birch ? "recipe-book-star-group-birch" : "recipe-book-star-group-oak");
+                return false;
+            }
+            captured = false;
+            if (phase == Phase.CHECK_GROUP_BIRCH) {
+                next(Phase.CHECK_GROUP_OAK); return false;
+            }
+            var book = RecipeBookProjection.component(mc.screen);
+            search(book, BIRCH.toString());
+            BookBrowsingChecks.clickFavorites(book);
+            // 同一帧的旧坐标不能取消刚顶上来、尚未画出的白桦木船。
+            // The stale mouse position cannot remove the unseen birch boat in the same frame.
+            toggleFavorite(book, onlyBirch(book), true);
+            next(Phase.REMOVE_FAVORITE); return false;
+        }
+        if (phase == Phase.REMOVE_FAVORITE && age > 5) {
+            var book = RecipeBookProjection.component(mc.screen);
+            toggleFavorite(book, onlyBirch(book), false);
+            require(visibleButtons(book).isEmpty(), "Unfavoriting left a matching button on the favorites tab");
+            BookBrowsingChecks.clickAll(book);
+            captureBadge(mc, onlyBirch(book), BIRCH, false, "recipe-book-star-removed");
+            next(Phase.CHECK_REMOVED_BADGE); return false;
+        }
+        if (phase == Phase.CHECK_REMOVED_BADGE && captured) {
+            captured = false;
+            search(RecipeBookProjection.component(mc.screen), "boat");
             next(Phase.CAPTURE_OTHER_VARIANT_COLOR); return false;
         }
         if (phase == Phase.CAPTURE_OTHER_VARIANT_COLOR && age > 30 && variantsKnown()
                 && ClientRecipeStatusStore.display(OAK, false) == CraftingStatus.CRAFTABLE
                 && ClientRecipeStatusStore.display(BIRCH, false) == CraftingStatus.CRAFTABLE) {
             var button = boatButton(mc);
-            show(button, BIRCH);
-            require(visualState(button) == RecipeButtonVisualState.CRAFTABLE, "Craftable material lost its green state");
+            if (captureListener == null && !captured)
+                BookBrowsingChecks.verifyDemand(RecipeBookProjection.component(mc.screen), "boat-grouped");
+            require(project(button, BIRCH).visual() == RecipeButtonVisualState.CRAFTABLE, "Craftable material lost its green state");
             show(button, SPRUCE);
-            require(visualState(button) == RecipeButtonVisualState.OTHER_VARIANT_CRAFTABLE,
+            var spruce = project(button, SPRUCE);
+            require(spruce.visual() == RecipeButtonVisualState.OTHER_VARIANT_CRAFTABLE
+                    && spruce.badge() == RecipeButtonPresentation.Badge.BLOCKED,
                     "Blocked spruce did not distinguish another craftable output");
-            require(RecipeButtonTargetResolver.preferredRecipe(button).id().equals(SPRUCE), "Color selected a different output");
+            require(spruce.recipe().id().equals(SPRUCE), "Color selected a different output");
             // 中文：仅收窄显示投影输入，防止借用列表外的集合成功；这不冒充真实筛选操作。
             // Narrow only the projection input to catch collection-wide successes leaking in; this is not a real filter interaction.
-            require(RecipeButtonTargetResolver.visualState(button, List.of(button.getRecipe())) == RecipeButtonVisualState.BLOCKED,
+            var single = (RecipeBookEntry) RecipeBookProjection.scope(RecipeBookProjection.component(mc.screen)).stream()
+                    .filter(entry -> entry.getRecipes().contains(spruce.recipe())).findFirst().orElseThrow();
+            require(single.presentation(spruce.displayed()).visual() == RecipeButtonVisualState.BLOCKED,
                     "An output outside the rotation changed the current target's color");
             if (captureListener == null && !captured) {
                 // 中文：只撤销同一作用域的本地授权，确认陈旧的其它材质绿态不能生成粉色；这不是自然网络故障。
                 // English: Revoke local authority in the same scope so stale alternate green cannot create pink; this is not a natural network failure.
                 try {
                     ClientRecipeStatusStore.authorizeLocal(false);
-                    require(visualState(button) != RecipeButtonVisualState.OTHER_VARIANT_CRAFTABLE,
+                    var refreshing = project(button, SPRUCE);
+                    require(refreshing.visual() != RecipeButtonVisualState.OTHER_VARIANT_CRAFTABLE
+                            && refreshing.badge() == RecipeButtonPresentation.Badge.CHECKING && refreshing.reason() == null,
                             "Expired alternate verdict still advertised another craftable material");
                 } finally { ClientRecipeStatusStore.authorizeLocal(true); }
                 capture(mc, button, RecipeButtonVisualState.OTHER_VARIANT_CRAFTABLE, "recipe-button-other-variant");
@@ -154,7 +276,7 @@ final class OutputVariantScenario {
         }
         if (phase == Phase.CAPTURE_BLOCKED_COLOR && variantsKnown()) {
             var button = boatButton(mc); show(button, SPRUCE);
-            require(visualState(button) == RecipeButtonVisualState.BLOCKED,
+            require(project(button, SPRUCE).visual() == RecipeButtonVisualState.BLOCKED,
                     "A button with no craftable output kept the other-variant state");
             if (captureListener == null && !captured)
                 capture(mc, button, RecipeButtonVisualState.BLOCKED, "recipe-button-blocked");
@@ -176,18 +298,20 @@ final class OutputVariantScenario {
                 && ClientRecipeStatusStore.lifecycle(BIRCH) == ClientRecipeStatusStore.Lifecycle.KNOWN
                 && ClientRecipeStatusStore.lifecycle(SPRUCE) == ClientRecipeStatusStore.Lifecycle.KNOWN) {
             var button = boatButton(mc);
-            show(button, SPRUCE);
-            require(RecipeButtonTargetResolver.preferredRecipe(button).id().equals(SPRUCE), "Unavailable output substituted oak");
-            require(RecipeButtonTargetResolver.status(button) != CraftingStatus.CRAFTABLE, "Spruce frame inherited oak's green status");
+            var spruce = project(button, SPRUCE);
+            require(spruce.recipe().id().equals(SPRUCE) && spruce.badge() != RecipeButtonPresentation.Badge.CRAFTABLE,
+                    "Unavailable output inherited oak's identity or green status");
             show(button, BIRCH);
-            require(RecipeButtonTargetResolver.preferredRecipe(button).id().equals(BIRCH), "Birch frame substituted oak");
+            if (!drawn(button, BIRCH)) return false;
             hover(mc, button); key(0); next(Phase.VERIFY_BIRCH_AND_OPEN_DETAILS); return false;
         }
         if (phase == Phase.VERIFY_BIRCH_AND_OPEN_DETAILS && age > 25 && mc.player.getInventory().countItem(Items.BIRCH_BOAT) == 1) {
             require(mc.player.getInventory().countItem(Items.OAK_BOAT) == 0, "C produced wrong boat");
             require(mc.player.getInventory().countItem(Items.BIRCH_PLANKS) == 5
                     && mc.player.getInventory().countItem(Items.OAK_PLANKS) == 10, "C used wrong material/cost");
-            var button = boatButton(mc); show(button, BIRCH); hover(mc, button);
+            var button = boatButton(mc); show(button, BIRCH);
+            if (!drawn(button, BIRCH)) return false;
+            hover(mc, button);
             detailsBefore = org.craftablemc.craftable.network.CraftablePayloadHandlers.detailRequests();
             key(org.lwjgl.glfw.GLFW.GLFW_MOD_SHIFT);
             require(CraftingPlanOverlay.active(), "Shift+C failed");
@@ -309,16 +433,56 @@ final class OutputVariantScenario {
             // 中文：背包烟测另证木棍/竹子仍属共享输出选择；本模块验证相反的不同输出情形。
             // Existing inventory smoke separately proves stick/bamboo animation
             // stays a shared-output choice. This module proves the opposite case.
-            Craftable.LOGGER.warn("OUTPUT_VARIANTS PASS: explicit red/pink rendered colors, displayed C, per-output status, Shift+C root cards, cost/MAX reset, exact confirmation");
+            restoreBrowser();
+            Craftable.LOGGER.warn("OUTPUT_VARIANTS PASS: separate boats, exact search, favorite/unfavorite, merged rotation, explicit red/pink rendered colors, displayed C, per-output status, Shift+C root cards, cost/MAX reset, exact confirmation");
             return true;
         }
         return false;
     }
 
+    private static void search(RecipeBookComponent book, String query) {
+        var search = ((RecipeBookComponentAccessor) book).craftable$getSearchBox();
+        search.setValue(query);
+        search.setFocused(false);
+        book.recipesUpdated();
+    }
+    private static List<RecipeButton> visibleButtons(RecipeBookComponent book) {
+        var page = ((RecipeBookComponentAccessor) book).craftable$getRecipeBookPage();
+        return ((RecipeBookPageAccessor) page).craftable$getButtons().stream().filter(b -> b.visible).toList();
+    }
+    private static void checkSingleFrame(RecipeButton button, ResourceLocation expected) throws Exception {
+        var frames = rotatingRecipes(button);
+        require(frames.size() == 1 && frames.getFirst().id().equals(expected)
+                && RecipeButtonTargetResolver.preferredRecipe(button).id().equals(expected),
+                "Output gained an unrelated animation frame or target: " + expected);
+    }
+    private static RecipeButton onlyBirch(RecipeBookComponent book) throws Exception {
+        var buttons = visibleButtons(book);
+        require(buttons.size() == 1, "Expected only birch boat, found " + buttons.size() + " buttons");
+        var button = buttons.getFirst();
+        checkSingleFrame(button, BIRCH);
+        return button;
+    }
+    private static void toggleFavorite(RecipeBookComponent book, RecipeButton button, boolean expected) {
+        require(book.mouseClicked(button.getX() + 12, button.getY() + 12, 1), "Favorite click leaked");
+        require(RecipeFavorites.contains(new ItemStack(Items.BIRCH_BOAT)) == expected,
+                "Right-click failed to toggle the displayed boat");
+    }
+    private void restoreBrowser() {
+        if (mergeOption != null) {
+            mergeOption.set(originalMerge);
+            mergeOption = null;
+        }
+        originalFavorites.forEach((item, saved) -> {
+            var stack = new ItemStack(item);
+            if (RecipeFavorites.contains(stack) != saved)
+                require(RecipeFavorites.toggle(stack), "Could not restore the original boat favorite");
+        });
+        originalFavorites.clear();
+    }
     private static RecipeButton boatButton(Minecraft mc) {
-        var page = ((RecipeBookComponentAccessor) RecipeBookProjection.component(mc.screen)).craftable$getRecipeBookPage();
-        return ((RecipeBookPageAccessor) page).craftable$getButtons().stream().filter(b -> b.visible
-                && b.getCollection().getRecipes().stream().anyMatch(r -> r.id().equals(BIRCH))).findFirst().orElseThrow();
+        return visibleButtons(RecipeBookProjection.component(mc.screen)).stream()
+                .filter(b -> b.getCollection().getRecipes().stream().anyMatch(r -> r.id().equals(BIRCH))).findFirst().orElseThrow();
     }
     private static boolean variantsKnown() {
         return ClientBrowsePlanner.ready() && java.util.stream.Stream.of(OAK, BIRCH, SPRUCE)
@@ -338,43 +502,77 @@ final class OutputVariantScenario {
         var method = RecipeButton.class.getDeclaredMethod("getOrderedRecipes"); method.setAccessible(true);
         return (List<RecipeHolder<?>>) method.invoke(button);
     }
-    private static RecipeButtonVisualState visualState(RecipeButton button) throws Exception {
-        return RecipeButtonTargetResolver.visualState(button, rotatingRecipes(button));
+    private static RecipeButtonPresentation project(RecipeButton button, ResourceLocation recipe) {
+        var entry = (RecipeBookEntry) button.getCollection();
+        for (var route : entry.getRecipes()) if (route.id().equals(recipe)) return entry.presentation(route);
+        throw new AssertionError("Missing frame " + recipe);
+    }
+    private static boolean drawn(RecipeButton button, ResourceLocation recipe) {
+        var shown = ((RecipeBookBrowser.Rotation) button).craftable$frame();
+        return shown != null && shown.recipe().id().equals(recipe) && button.getRecipe() == shown.recipe();
     }
     private static void show(RecipeButton button, ResourceLocation recipe) throws Exception {
         var ordered = rotatingRecipes(button);
         int index = java.util.stream.IntStream.range(0, ordered.size()).filter(i -> ordered.get(i).id().equals(recipe)).findFirst().orElseThrow();
-        set(button, "currentIndex", index); set(button, "time", index * 30F);
+        set(button, "time", index * 30F);
     }
     /**
      * 中文：读取真实绘制后的空白角落，既能发现枚举选错，也能发现渲染仍依赖原版红底叠色；不在tick中截图上一帧。
      * English: Sample an empty corner after real drawing, catching wrong enum selection and vanilla red-base multiplication, not a previous tick's frame.
      */
     private void capture(Minecraft mc, RecipeButton button, RecipeButtonVisualState expected, String name) {
+        capturePixel(mc, button, 2, button.getHeight() - 4, name, sample -> {
+            var shown = ((RecipeBookBrowser.Rotation) button).craftable$frame();
+            require(shown.visual() == expected && drawn(button, SPRUCE), "Captured a different output frame");
+            assertTint(sample, expected);
+            if (expected == RecipeButtonVisualState.OTHER_VARIANT_CRAFTABLE) alternativePixel = sample;
+            else require(sample != alternativePixel, "Rendered blocked/other-variant colors are identical");
+            Craftable.LOGGER.warn("RECIPE_BUTTON_COLOR state={} rgba={} target={}", expected,
+                    Integer.toUnsignedString(sample, 16), RecipeButtonTargetResolver.preferredRecipe(button).id());
+        });
+    }
+
+    // 星标从按钮内 (1,1) 起，取其中心 (3,3)。截图读回的颜色按 ABGR 排列。
+    // The 7px star starts at (1,1) inside the button. Read its center as native ABGR.
+    private void captureBadge(Minecraft mc, RecipeButton button, ResourceLocation frame, boolean expected, String name)
+            throws Exception {
+        RecipeChoiceChecks.point(1, 1);
+        show(button, frame);
+        capturePixel(mc, button, 4, 4, name, sample -> {
+            require(button.visible && button.getRecipe().id().equals(frame)
+                            && RecipeButtonTargetResolver.preferredRecipe(button).id().equals(frame),
+                    "Favorite capture switched products: " + name);
+            require((float) read(button, "animationTime") <= 0, "Favorite capture caught a bouncing button: " + name);
+            require((sample == 0xFF32CFFF) == expected, "Favorite star mismatch " + name
+                    + " expected=" + expected + " pixel=" + Integer.toUnsignedString(sample, 16));
+            Craftable.LOGGER.warn("RECIPE_BUTTON_STAR target={} favorite={} abgr={}", frame, expected,
+                    Integer.toUnsignedString(sample, 16));
+        });
+    }
+
+    @FunctionalInterface
+    private interface PixelCheck { void verify(int sample) throws Exception; }
+
+    private void capturePixel(Minecraft mc, RecipeButton button, int dx, int dy, String name, PixelCheck check) {
         var screen = mc.screen;
         captureListener = event -> {
             cancelCapture();
             try {
                 require(event.getScreen() == screen, "Recipe-button capture lost its screen");
-                require(visualState(button) == expected, "Captured a different output frame");
                 event.getGuiGraphics().flush();
                 try (var pixels = Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
                     double scaleX = (double) pixels.getWidth() / mc.getWindow().getGuiScaledWidth();
                     double scaleY = (double) pixels.getHeight() / mc.getWindow().getGuiScaledHeight();
-                    int sample = pixels.getPixelRGBA((int) ((button.getX() + 2.5) * scaleX),
-                            (int) ((button.getY() + button.getHeight() - 3.5) * scaleY));
-                    assertTint(sample, expected);
-                    if (expected == RecipeButtonVisualState.OTHER_VARIANT_CRAFTABLE) alternativePixel = sample;
-                    else require(sample != alternativePixel, "Rendered blocked/other-variant colors are identical");
+                    int sample = pixels.getPixelRGBA((int) ((button.getX() + dx + 0.5) * scaleX),
+                            (int) ((button.getY() + dy + 0.5) * scaleY));
+                    check.verify(sample);
                     var directory = mc.gameDirectory.toPath().resolve("screenshots");
                     java.nio.file.Files.createDirectories(directory);
                     pixels.writeToFile(directory.resolve(name + ".png"));
-                    Craftable.LOGGER.warn("RECIPE_BUTTON_COLOR state={} rgba={} target={}", expected,
-                            Integer.toUnsignedString(sample, 16), RecipeButtonTargetResolver.preferredRecipe(button).id());
                     captured = true;
                 }
             } catch (Exception | AssertionError failure) {
-                captureFailure = new AssertionError("Recipe-button rendered color capture failed: " + expected, failure);
+                captureFailure = new AssertionError("Recipe-button rendered pixel capture failed: " + name, failure);
             }
         };
         NeoForge.EVENT_BUS.addListener(captureListener);
@@ -407,7 +605,7 @@ final class OutputVariantScenario {
             captureListener = null;
         }
     }
-    void abort() { cancelCapture(); }
+    void abort() { cancelCapture(); restoreBrowser(); }
     private static void hover(Minecraft mc, RecipeButton button) throws Exception {
         var page = ((RecipeBookComponentAccessor) RecipeBookProjection.component(mc.screen)).craftable$getRecipeBookPage();
         set(page, "hoveredButton", button);

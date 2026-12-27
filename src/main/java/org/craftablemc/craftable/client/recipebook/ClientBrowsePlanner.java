@@ -298,7 +298,10 @@ public final class ClientBrowsePlanner {
         }
         if (background == null) for (var id : hidden) {
             if (System.nanoTime() - sliceStart >= 2_000_000L) return false;
-            if ((front == null || !front.id.equals(id)) && (detail == null || !detail.request.recipe().equals(id))
+            // 详情改数量、路线或燃料后，不能再替配方书完成默认的一次制作。
+            // A different batch count, route or fuel cannot satisfy the book's one-batch request.
+            if ((front == null || !ClientRecipeStatusStore.sameBrowseKey(id, front.request))
+                    && (detail == null || !ClientRecipeStatusStore.sameBrowseKey(id, detail.request))
                     && needsSearch(id)) { background = task(id, false); break; }
         }
         // 中文：移鼠不丢正在运行的前台任务，每第四个合格分片仍给隐藏队头；等待续租的意图不可阻塞同值后台计算，而显示/执行仍需新租约。
@@ -339,6 +342,19 @@ public final class ClientBrowsePlanner {
             else ClientRecipeStatusStore.completeLocal(selected.request, result.get(), selected.search.fullEvidence(), selected.diagnostic);
         }
         return result.isPresent();
+    }
+
+    // 供可见按钮区分排队、补充检查和已结束的未知。这里不派发任务。
+    // Read the existing queue and diagnostic task without dispatching work.
+    static boolean catalogLimited() { return CATALOG.state() == PlanningInput.Catalog.State.LIMITED; }
+
+    static boolean queued(ResourceLocation id) {
+        return foreground.contains(id) || background != null && background.id.equals(id)
+                || front != null && front.owner == null && front.id.equals(id);
+    }
+
+    static ResourceLocation diagnosing() {
+        return front != null && front.owner == null && front.diagnostic ? front.id : null;
     }
 
     private static boolean needsSearch(ResourceLocation id) {

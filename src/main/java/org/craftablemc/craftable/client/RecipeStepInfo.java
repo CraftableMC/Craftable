@@ -31,8 +31,8 @@ record RecipeStepInfo(int gridSize, int sourceWidth, List<Ingredient> ingredient
     static RecipeStepInfo resolve(ResourceLocation id, ItemStack output, int gridSize) {
         var level = Minecraft.getInstance().level;
         if (level == null) return null;
-        var holder = level.getRecipeManager().byKey(CraftingRecipes.nativeRecipeId(id))
-                .orElseGet(() -> VanillaBrewingRecipe.byId(id));
+        var holder = VanillaBrewingRecipe.byId(id);
+        if (holder == null) holder = level.getRecipeManager().byKey(CraftingRecipes.nativeRecipeId(id)).orElse(null);
         if (holder == null) return null;
         var recipe = holder.value();
         int size = gridSize;

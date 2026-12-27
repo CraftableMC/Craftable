@@ -49,9 +49,11 @@ public final class RecipeBookInputHandler {
     /** 页面、模式、配方或连接退役时释放单份展示状态。 / Retire the single display context with its page, mode, recipes or connection. */
     public static void clearRequestState() { GESTURE.clear(); pendingPresentation = null; }
 
-    @SubscribeEvent
+    static void pageChanged() { GESTURE.cancelPair(); pendingPresentation = null; }
+
+    @SubscribeEvent(receiveCanceled = true)
     public static void onKeyReleased(ScreenEvent.KeyReleased.Pre event) {
-        if (CraftableKeyMappings.CREATE_ONE.isActiveAndMatches(
+        if (CraftableKeyMappings.CREATE_ONE.getKey().equals(
                 InputConstants.getKey(event.getKeyCode(), event.getScanCode()))) GESTURE.release();
     }
 
@@ -62,7 +64,15 @@ public final class RecipeBookInputHandler {
     public static void onMouseClick(ScreenEvent.MouseButtonPressed.Pre event) {
         // 中文：分类/翻页点击会切断双击上下文，即使同一配方很快再次出现在鼠标下。
         // English: A category/page click breaks gesture context even if the same recipe soon reappears under the cursor.
-        GESTURE.clear();
+        GESTURE.cancelPair();
+    }
+
+    @SubscribeEvent
+    public static void onScroll(ScreenEvent.MouseScrolled.Pre event) {
+        if (org.craftablemc.craftable.client.CraftingPlanOverlay.active() || !RecipeBookProjection.active()) return;
+        var component = RecipeBookProjection.component(event.getScreen());
+        if (component != null && component.isVisible() && RecipeBookBrowser.of(component).tabs()
+                .scroll(event.getMouseX(), event.getMouseY(), event.getScrollDeltaY())) event.setCanceled(true);
     }
 
     @SubscribeEvent
@@ -79,31 +89,30 @@ public final class RecipeBookInputHandler {
         }
 
         RecipeBookComponentAccessor componentAccessor = (RecipeBookComponentAccessor) component;
+        InputConstants.Key key = InputConstants.getKey(event.getKeyCode(), event.getScanCode());
+        if (!CraftableKeyMappings.CREATE_ONE.getKey().equals(key)) {
+            GESTURE.cancelPair();
+            return;
+        }
         EditBox searchBox = componentAccessor.craftable$getSearchBox();
         if (searchBox != null && searchBox.isFocused()) {
-            GESTURE.clear();
+            GESTURE.ignorePress();
             return;
         }
 
-        InputConstants.Key key = InputConstants.getKey(event.getKeyCode(), event.getScanCode());
         // 中文：NeoForge 的 GUI/NONE 映射有意拒绝按住的修饰键，Shift+C 须显式匹配配置的基础键。
         // GUI-context NONE mappings intentionally reject held modifiers in
         // NeoForge. Match the configured base key explicitly for Shift+C.
-        boolean detail = event.getModifiers() == org.lwjgl.glfw.GLFW.GLFW_MOD_SHIFT
-                && CraftableKeyMappings.CREATE_ONE.getKey().equals(key);
-        if (!detail && !CraftableKeyMappings.CREATE_ONE.isActiveAndMatches(key)) {
-            GESTURE.clear();
+        boolean detail = event.getModifiers() == org.lwjgl.glfw.GLFW.GLFW_MOD_SHIFT;
+        if (!detail && (event.getModifiers() != 0 || !CraftableKeyMappings.CREATE_ONE.isActiveAndMatches(key))) {
+            GESTURE.ignorePress();
             return;
-        }
-
-        if (event.getModifiers() != 0 && !detail) {
-            GESTURE.clear();
-            return; // 中文：带修饰键的 C 不能误触完整合成。 English: Modified C must never accidentally consume a FULL_ONLY craft.
         }
 
         RecipeBookPage page = componentAccessor.craftable$getRecipeBookPage();
         RecipeButton hoveredButton = ((RecipeBookPageAccessor) page).craftable$getHoveredButton();
         if (hoveredButton == null || !hoveredButton.visible) {
+            GESTURE.ignorePress();
             return;
         }
 
@@ -112,15 +121,27 @@ public final class RecipeBookInputHandler {
             return;
         }
 
+        // 重载后同一 ID 可能换了成品，旧帧不能替新按钮发请求。
+        // A reload may give the same ID a new result. Wait for the new button to be drawn.
+        if (RecipeBookBrowser.of(component).stale()) {
+            GESTURE.ignorePress();
+            event.setCanceled(true);
+            return;
+        }
         // 中文：路线优化仅限当前显示物品的精确输出组。
         // Optimize routes only within the displayed item's exact output group.
-        RecipeHolder<?> recipe = RecipeButtonTargetResolver.preferredRecipe(hoveredButton);
-        if (recipe == null) return; // 中文：筛选/重载的集合可能在渲染与输入之间消失。 English: A filtered/reloaded collection can disappear between render and input.
+        var shown = ((RecipeBookBrowser.Rotation) hoveredButton).craftable$frame();
+        if (shown == null) {
+            GESTURE.ignorePress();
+            return;
+        }
+        RecipeHolder<?> recipe = shown.recipe();
         if (detail) {
-            clearRequestState();
+            event.setCanceled(true);
+            if (!GESTURE.pressDetails()) return;
+            pendingPresentation = null;
             org.craftablemc.craftable.client.CraftingPlanOverlay.open(event.getScreen(), recipe.id(), false,
                     RecipeButtonTargetResolver.outputVariants(hoveredButton.getCollection(), recipe));
-            event.setCanceled(true);
             return;
         }
         long sequence = ClientRequestSequence.next();

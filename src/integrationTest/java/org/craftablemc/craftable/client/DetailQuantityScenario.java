@@ -25,6 +25,7 @@ import org.craftablemc.craftable.api.CraftingResultCode;
 import org.craftablemc.craftable.client.menu.AmbientInventoryScreen;
 import org.craftablemc.craftable.client.mixin.RecipeBookComponentAccessor;
 import org.craftablemc.craftable.client.mixin.RecipeBookPageAccessor;
+import org.craftablemc.craftable.client.recipebook.BookBrowsingChecks;
 import org.craftablemc.craftable.client.recipebook.ClientBrowsePlanner;
 import org.craftablemc.craftable.client.recipebook.RecipeBookProjection;
 import org.craftablemc.craftable.execution.CraftingService;
@@ -89,8 +90,7 @@ final class DetailQuantityScenario {
             access.craftable$getSearchBox().setValue(Items.DIAMOND_PICKAXE.getDescription().getString());
             access.craftable$getSearchBox().setFocused(false);
             book.recipesUpdated();
-            var tab = (AbstractWidget) ((List<?>) read(book, "tabButtons")).getFirst();
-            book.mouseClicked(tab.getX() + 5, tab.getY() + 5, 0);
+            BookBrowsingChecks.clickAll(book);
             next(Phase.OPEN_INITIAL_DETAILS); return false;
         }
         if (phase == Phase.OPEN_INITIAL_DETAILS && age > 15 && ClientBrowsePlanner.ready()) {

@@ -115,7 +115,8 @@ final class StationTabsScenario {
                 require(recipes.size() == ROUTES.size() && recipes.stream().allMatch(r ->
                         ROUTES.containsValue(r.id()) && ItemStack.matches(target, r.value().getResultItem(collection.registryAccess()))),
                         "Unexpected Awkward Potion button routes: " + recipes);
-                if (ClientRecipeStatusStore.reason(cutter) != CraftingResultCode.CREATED) return false;
+                if (ClientRecipeStatusStore.reason(cutter) != CraftingResultCode.CREATED
+                        || !InventoryClientSmoke.bookFrameCurrent()) return false;
                 require(RecipeButtonTargetResolver.preferredRecipe(button).id().equals(cutter),
                         "The funded stonecutter recipe was not the button target");
                 RecipeChoiceChecks.point(button.getX() + 8, button.getY() + 8);

@@ -10,6 +10,10 @@ import org.spongepowered.asm.mixin.gen.Accessor;
  * English: Borrows vanilla buttons and hover target for input routing; callers must not own, cache as independent state or mutate the returned list. */
 @Mixin(RecipeBookPage.class)
 public interface RecipeBookPageAccessor {
+    @Accessor("currentPage")
+    int craftable$getPage();
+    @Accessor("currentPage")
+    void craftable$setPage(int page);
     @Accessor("buttons")
     java.util.List<RecipeButton> craftable$getButtons();
     @Accessor("hoveredButton")

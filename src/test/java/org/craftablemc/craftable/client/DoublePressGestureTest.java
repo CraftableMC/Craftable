@@ -19,6 +19,38 @@ class DoublePressGestureTest {
         assertEquals(-1, gesture.press(menu, "pick", 4, 310, 350).orElseThrow());
     }
 
+    @Test void aHeldKeyCannotFollowAReboundButtonOrStartOnAnEmptySlot() {
+        var gesture = new DoublePressGesture();
+        var menu = new Object();
+        gesture.ignorePress();
+        assertTrue(gesture.press(menu, "boat", 1, 0, 350).isEmpty());
+        gesture.release();
+        assertEquals(-1, gesture.press(menu, "boat", 2, 10, 350).orElseThrow());
+        gesture.cancelPair();
+        assertTrue(gesture.press(menu, "fence", 3, 20, 350).isEmpty());
+        gesture.release();
+        assertEquals(-1, gesture.press(menu, "boat", 4, 30, 350).orElseThrow());
+    }
+
+    @Test void detailsConsumeOneEdgeAndBreakThePreviousPairUntilRelease() {
+        var gesture = new DoublePressGesture();
+        var menu = new Object();
+        assertEquals(-1, gesture.press(menu, "stick", 1, 0, 350).orElseThrow());
+        assertFalse(gesture.pressDetails());
+        gesture.release();
+        assertTrue(gesture.pressDetails());
+        gesture.cancelPair();
+        assertFalse(gesture.pressDetails());
+        assertTrue(gesture.press(menu, "stick", 2, 10, 350).isEmpty());
+        gesture.release();
+        assertEquals(-1, gesture.press(menu, "stick", 3, 20, 350).orElseThrow());
+        gesture.release();
+        assertEquals(3, gesture.press(menu, "stick", 4, 30, 350).orElseThrow());
+        gesture.release();
+        gesture.ignorePress();
+        assertFalse(gesture.pressDetails());
+    }
+
     @Test void menuTargetTimeoutAndCloseBreakPairing() {
         var gesture = new DoublePressGesture();
         var menu = new Object();

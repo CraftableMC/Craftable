@@ -35,6 +35,9 @@ class ClientDiagnosticLifecycleTest {
         assertFalse(ClientRecipeStatusStore.needsDiagnostic(RECIPE));
         assertEquals(CraftingResultCode.MISSING_INGREDIENTS, ClientRecipeStatusStore.displayReason(RECIPE));
         assertEquals(presentation, ClientRecipeStatusStore.presentationRevision());
+        var shown = RecipeButtonTargetResolver.choose(1, i -> RECIPE);
+        assertEquals(RecipeButtonPresentation.Badge.UNKNOWN, shown.badge());
+        assertEquals(CraftingResultCode.SEARCH_BUDGET_EXCEEDED, shown.reason());
         for (int i = 0; i < 100; i++) ClientRecipeStatusStore.authorizeLocal(true);
         assertTrue(ClientRecipeStatusStore.diagnosed(request));
         var maximum = ClientBrowsePlanner.maximumView(request, 1);
