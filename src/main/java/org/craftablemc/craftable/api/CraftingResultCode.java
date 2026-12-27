@@ -26,5 +26,10 @@ public enum CraftingResultCode {
     FURNACE_BUSY,
     FURNACE_QUEUED,
     FURNACE_ORDER_LIMIT,
-    FURNACE_START_FAILED
+    FURNACE_START_FAILED,
+    FURNACE_SERVER_LIMIT;
+
+    public boolean orderLimit() {
+        return this == FURNACE_ORDER_LIMIT || this == FURNACE_SERVER_LIMIT;
+    }
 }

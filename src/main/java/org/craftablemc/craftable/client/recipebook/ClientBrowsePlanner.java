@@ -45,6 +45,7 @@ public final class ClientBrowsePlanner {
     private static final long LOADING_SLICE = 24_000_000L;
     private static final long LOADING_TOTAL = 400_000_000L;
     private static long loadingRemaining;
+    private static long latestExpiry = Long.MIN_VALUE;
     private static long recipeVersion = -1, revision, sentAt = Long.MIN_VALUE;
     private static int menuId;
     private static final Turns TURNS = new Turns();
@@ -180,6 +181,7 @@ public final class ClientBrowsePlanner {
         if (menu != mc.player.containerMenu) {
             closeView(); menu = mc.player.containerMenu; menuId = mc.player.containerMenu.containerId;
             revision = ClientRequestSequence.next();
+            latestExpiry = Long.MIN_VALUE;
             ClientRecipeStatusStore.beginLocal();
         }
         long now = mc.level.getGameTime();
@@ -451,6 +453,12 @@ public final class ClientBrowsePlanner {
         return snapshot.furnaceMask() | (snapshot.workbench() ? WorkstationCapability.CRAFTING_3X3.bit() : 0);
     }
 
+    /** 只读提示，未续租时由 ready() 单独阻止操作。 / Advisory only. Readiness gates actions during lease gaps. */
+    @Nullable
+    public static org.craftablemc.craftable.api.CraftingResultCode orderLimit() {
+        return hasCurrentEnvironment() ? grant.orderLimit() : null;
+    }
+
     private static boolean hasCurrentEnvironment() {
         var mc = Minecraft.getInstance();
         return mc.player != null && mc.player.containerMenu == menu && mc.getConnection() == connection && ready();
@@ -686,7 +694,7 @@ public final class ClientBrowsePlanner {
         var view = PlanView.from(input, request, result, delivery == null ? List.of() : delivery.drops(),
                 snapshot.sources().stream().map(ResourceLedger.Source::stack).toList());
         var candidate = new org.craftablemc.craftable.execution.CraftingService.Draft(
-                CraftingDetailPayloads.NO_TOKEN, view, new PlanView.Choices(List.of(), false));
+                CraftingDetailPayloads.NO_TOKEN, view, new PlanView.Choices(List.of(), false), deferredDelivery(plan));
         // 中文：MAX 可能从不渲染；保留唯一复用计划前须检查完整投影而非小型输入证据。失败保留前槽和完整结论，真正预览仍另编码选择卡。
         // MAX may never be rendered. Check its complete projection before
         // keeping the one reusable plan, not just its smaller input witness.
@@ -709,7 +717,10 @@ public final class ClientBrowsePlanner {
         // Local displays deliberately have no token. The only authority path
         // remains a fresh server review followed by its one-use confirmation.
         var draft = CraftingDetailPayloads.boundedLocal(new org.craftablemc.craftable.execution.CraftingService.Draft(
-                CraftingDetailPayloads.NO_TOKEN, view, view.choices(input, work.request, work.path)),
+                CraftingDetailPayloads.NO_TOKEN, view, view.choices(input, work.request, work.path),
+                view.complete() && !view.primary().isEmpty() && result.plan().filter(plan ->
+                        !plan.partial() || result.completeSearch() && work.request.policy() != CraftRequest.PartialPolicy.NEVER)
+                        .filter(ClientBrowsePlanner::deferredDelivery).isPresent()),
                 Minecraft.getInstance().level.registryAccess());
         if (draft.view() != view) {
             retainedRequest = null; retainedResult = null;
@@ -751,7 +762,9 @@ public final class ClientBrowsePlanner {
      * Renewal of unchanged resources reuses mathematical evidence without granting another search allowance. */
     public static void receive(CraftingDetailPayloads.BrowseLease value) {
         if (!accepts(value.menuId(), value.revision())) return;
-        if (value.recipes() < recipeVersion) return;
+        // 同一菜单的续租有固定时长。即使资源版本没变，旧包也不能撤销新的满额或释放通知。
+        // Fixed-duration renewals are ordered within this menu, even when only order capacity changes.
+        if (value.recipes() < recipeVersion || value.expires() < latestExpiry) return;
         if (snapshot != null && snapshot.session().equals(value.session()) && value.resources() < snapshot.resources()) return;
         // 中文：首个租约只绑定服务端版本，复用按本地同步世代预热的目录。使用前仍核对指纹。
         // The first lease binds the server version to the prewarmed local catalog. Consumption still checks the fingerprint.
@@ -764,6 +777,7 @@ public final class ClientBrowsePlanner {
         }
         recipeVersion = value.recipes();
         versionBound = true;
+        latestExpiry = value.expires();
         grant = value;
         org.craftablemc.craftable.client.menu.AmbientInventoryEvents.receiveRules(value.settings(), value.workbench());
         if (snapshot != null && (!snapshot.session().equals(value.session()) || snapshot.resources() != value.resources())) {
@@ -821,7 +835,7 @@ public final class ClientBrowsePlanner {
 
     /** 关闭压缩的炉链在完成后领取；规划时不能用当前容量拒绝未来交付。 / Uncompressed cooking is collected later; current capacity cannot reject that future delivery during planning. */
     private static boolean deferredDelivery(CraftPlan plan) {
-        return !snapshot.timeCompression() && plan.hasCooking();
+        return plan.requiresTimedOrder(snapshot.timeCompression());
     }
 
     private static void abandon(Task task) {

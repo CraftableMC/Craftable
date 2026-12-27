@@ -36,7 +36,8 @@ class CraftingDetailPayloadTest {
                             org.craftablemc.craftable.config.DirectPreparationPolicy.of(
                                     org.craftablemc.craftable.config.DirectPreparationPolicy.Mode.DISABLED, java.util.List.of()), false, 17),
                     WorkstationCapability.BLAST_FURNACE.bit() | WorkstationCapability.CAMPFIRE.bit(),
-                    WorkstationCapability.BREWING_STAND.bit() | WorkstationCapability.CAMPFIRE.bit());
+                    WorkstationCapability.BREWING_STAND.bit() | WorkstationCapability.CAMPFIRE.bit(),
+                    org.craftablemc.craftable.api.CraftingResultCode.FURNACE_SERVER_LIMIT);
             CraftingDetailPayloads.BrowseLease.CODEC.encode(buffer, lease);
             assertTrue(buffer.readableBytes() < 1024);
             var decoded = CraftingDetailPayloads.BrowseLease.CODEC.decode(buffer);
@@ -44,13 +45,18 @@ class CraftingDetailPayloadTest {
             assertEquals(lease.rules(), decoded.rules());
             assertEquals(lease.furnaceMask(), decoded.furnaceMask());
             assertEquals(lease.unavailableMask(), decoded.unavailableMask());
+            assertEquals(lease.orderLimit(), decoded.orderLimit());
+            assertThrows(IllegalArgumentException.class, () -> new CraftingDetailPayloads.BrowseLease(
+                    lease.menuId(), lease.revision(), lease.session(), lease.recipes(), lease.resources(), lease.expires(),
+                    lease.fingerprint(), lease.header(), lease.settings(), lease.workbench(), lease.rules(), 0, 0,
+                    org.craftablemc.craftable.api.CraftingResultCode.FURNACE_BUSY));
             for (int invalid : new int[]{-1, Integer.MAX_VALUE, WorkstationCapability.CRAFTING_2X2.bit()}) {
                 assertThrows(IllegalArgumentException.class, () -> new CraftingDetailPayloads.BrowseLease(
                         lease.menuId(), lease.revision(), lease.session(), lease.recipes(), lease.resources(), lease.expires(),
-                        lease.fingerprint(), lease.header(), lease.settings(), lease.workbench(), lease.rules(), invalid, 0));
+                        lease.fingerprint(), lease.header(), lease.settings(), lease.workbench(), lease.rules(), invalid, 0, null));
                 assertThrows(IllegalArgumentException.class, () -> new CraftingDetailPayloads.BrowseLease(
                         lease.menuId(), lease.revision(), lease.session(), lease.recipes(), lease.resources(), lease.expires(),
-                        lease.fingerprint(), lease.header(), lease.settings(), lease.workbench(), lease.rules(), 0, invalid));
+                        lease.fingerprint(), lease.header(), lease.settings(), lease.workbench(), lease.rules(), 0, invalid, null));
             }
             assertArrayEquals(header.digest(), decoded.header().digest());
             buffer.clear();

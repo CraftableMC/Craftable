@@ -475,7 +475,7 @@ final class FurnaceProgressScenario {
                                 && mc.player.getInventory().countItem(Items.IRON_INGOT) == 0,
                         "Browsing or filtering pinned, consumed or submitted a recipe");
                 fuelScope = ClientBrowsePlanner.scopeVersion();
-                setInventoryItem(mc, 1, ItemStack.EMPTY);
+                setInventoryItems(mc, 1, ItemStack.EMPTY);
                 ClientBrowsePlanner.requestRefresh();
                 require(ClientBrowsePlanner.stationStatus(WorkstationCapability.FURNACE) == StationStatus.UNKNOWN,
                         "A stale snapshot provided station authority");
@@ -515,7 +515,7 @@ final class FurnaceProgressScenario {
                 if (read(CraftingPlanOverlay.class, overlay, "draft") == null) return false;
                 checkFurnaceVisible(overlay, StationStatus.UNAVAILABLE);
                 setFurnaceInput(mc, ItemStack.EMPTY);
-                setInventoryItem(mc, 1, new ItemStack(Items.COAL));
+                setInventoryItems(mc, 1, new ItemStack(Items.COAL));
                 ClientBrowsePlanner.requestRefresh();
                 next(Phase.AVAILABLE_AGAIN);
             }
@@ -597,7 +597,7 @@ final class FurnaceProgressScenario {
                         .filter(r -> r.value().getResultItem(mc.level.registryAccess()).is(Items.STONE)
                                 && r.value().getIngredients().getFirst().test(new ItemStack(Items.COBBLESTONE)))
                         .findFirst().orElseThrow().id();
-                setInventoryItem(mc, 0, ItemStack.EMPTY);
+                setInventoryItems(mc, 0, ItemStack.EMPTY);
                 ClientBrowsePlanner.requestRefresh();
                 CraftingPlanOverlay.open(mc.screen, stoneRecipe, false);
                 next(Phase.STONE_ROOT);
@@ -637,7 +637,7 @@ final class FurnaceProgressScenario {
                 var refresh = (AbstractWidget) read(CraftingPlanOverlay.class, overlay, "refresh");
                 if (!refresh.active) return false;
                 stoneScope = ClientBrowsePlanner.scopeVersion();
-                setInventoryItem(mc, 2, new ItemStack(Items.COBBLESTONE));
+                setInventoryItems(mc, 2, new ItemStack(Items.COBBLESTONE));
                 RecipeChoiceChecks.press(refresh.getRectangle());
                 require(!ClientBrowsePlanner.ready() && read(CraftingPlanOverlay.class, overlay, "draft") == null,
                         "Manual refresh retained old authority or the old draft");
@@ -656,22 +656,30 @@ final class FurnaceProgressScenario {
                 if (cobble) {
                     if (coal) Craftable.LOGGER.warn("FURNACE_DETAILS supplied=1xCOBBLESTONE previousScope={} {}", stoneScope, waitingFor());
                     stoneScope = ClientBrowsePlanner.scopeVersion();
-                    setInventoryItem(mc, coal ? 1 : 2, ItemStack.EMPTY);
+                    setInventoryItems(mc, coal ? 1 : 2, ItemStack.EMPTY);
                     ClientBrowsePlanner.requestRefresh();
                     next(coal ? Phase.STONE_WITHOUT_FUEL : Phase.STONE_EMPTY);
                     return false;
                 }
                 PlanningClientFixture.key(GLFW.GLFW_KEY_ESCAPE, 0);
                 require(!CraftingPlanOverlay.active(), "Second Esc failed to close the graph");
-                setInventoryItem(mc, 0, new ItemStack(Items.RAW_IRON));
-                setInventoryItem(mc, 1, new ItemStack(Items.COAL));
+                stoneScope = ClientBrowsePlanner.scopeVersion();
+                setInventoryItems(mc, 0, new ItemStack(Items.RAW_IRON), new ItemStack(Items.COAL));
                 ClientBrowsePlanner.requestRefresh();
                 CraftingPlanOverlay.open(mc.screen, SMELT, false);
                 next(Phase.RELOAD_ROOT);
             }
             case RELOAD_ROOT -> {
+                // 先前的空库存仍可能收到在途续租。用同次写入的煤炭识别新资源快照，再严格检查熔炼结论。
+                // An in-flight renewal can still describe empty slots. Identify the new snapshot by the co-written coal,
+                // then assert the smelting verdict immediately, without polling for a successful result.
+                var stock = ClientBrowsePlanner.fuelStock(WorkstationCapability.FURNACE);
+                if (ClientBrowsePlanner.scopeVersion() == stoneScope || stock == null || stock.getOrDefault(Items.COAL, 0) != 1
+                        || mc.player.getInventory().countItem(Items.RAW_IRON) != 1
+                        || mc.player.getInventory().countItem(Items.COAL) != 1) return false;
                 var overlay = activeOverlay();
                 if (frames < 2 || currentPlan(overlay, SMELT, CraftingResultCode.CREATED) == null) return false;
+                Craftable.LOGGER.warn("FURNACE_DETAILS restocked=iron+coal previousScope={} {}", stoneScope, waitingFor());
                 RecipeChoiceChecks.press(RecipeChoiceChecks.root(overlay));
                 next(Phase.RELOAD_CHOICES);
             }
@@ -855,11 +863,11 @@ final class FurnaceProgressScenario {
         originalCompression = null;
     }
 
-    private static void setInventoryItem(Minecraft mc, int slot, ItemStack stack) {
+    private static void setInventoryItems(Minecraft mc, int slot, ItemStack... stacks) {
         var id = mc.player.getUUID();
         mc.getSingleplayerServer().submit(() -> {
             var player = mc.getSingleplayerServer().getPlayerList().getPlayer(id);
-            player.getInventory().setItem(slot, stack);
+            for (int i = 0; i < stacks.length; i++) player.getInventory().setItem(slot + i, stacks[i]);
             player.containerMenu.broadcastChanges();
         }).join();
     }

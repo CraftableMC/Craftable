@@ -109,6 +109,7 @@ public final class CraftingPlanOverlay extends Screen {
     private int firstCostLine;
     private final List<net.minecraft.util.FormattedCharSequence> wrappedRows = new ArrayList<>();
     private Component notice = Component.empty();
+    private Component narratedReview;
 
     private CraftingPlanOverlay(Screen parent, ResourceLocation recipe, boolean partial, List<ResourceLocation> variants) {
         super(text("title"));
@@ -388,7 +389,7 @@ public final class CraftingPlanOverlay extends Screen {
      * English: The sole primary action; a local plan needs server review before an identical review can lead to one confirmation. */
     private void act() {
         if (refreshPersonalPolicy()) return;
-        if (dirty || draft == null || pane == Pane.CHOICES) return;
+        if (dirty || draft == null || pane == Pane.CHOICES || !admissionReady()) return;
         // 中文：只读 MAX 保留当前令牌；分片收尾时可排一记显式点击。唯一主按钮只提交显示意图，意图变更取消排队且确认绝不重试。
         // MAX is read-only and keeps the current token. Accept one explicit
         // click while its bounded slice finishes instead of blinking buttons.
@@ -419,7 +420,7 @@ public final class CraftingPlanOverlay extends Screen {
     /** 中文：提交服务端的一次性令牌；按钮可用性不是权限或资源新鲜度校验的替代品。
      * English: Submit the server's one-use token; an enabled button cannot replace permission or resource-freshness checks. */
     private void confirm() {
-        if (pane == Pane.CHOICES || refreshPersonalPolicy()) return;
+        if (pane == Pane.CHOICES || refreshPersonalPolicy() || !admissionReady()) return;
         long sequence = begin(Work.CONFIRM);
         PacketDistributor.sendToServer(new CraftingDetailPayloads.ConfirmRequest(
                 minecraft.player.containerMenu.containerId, sequence, intent.recipe(), draft.token(), submittedWitness));
@@ -440,9 +441,17 @@ public final class CraftingPlanOverlay extends Screen {
             resourceScope = ClientBrowsePlanner.scopeVersion();
             clearDisplayedWitness();
             maximum = null; candidateStates.clear();
-            if (pending != Work.CONFIRM && pending != Work.AUTHORIZE) {
+            if (pending != Work.CONFIRM) {
+                reviewedIdentity = null;
                 pending = null; inFlight = -1;
                 change(intent.withPartial(false), true);
+            }
+        }
+        if (draft != null && draft.timedOrder() && !admissionReady()) {
+            queuedAction = false;
+            if (pending == Work.AUTHORIZE) {
+                pending = null; inFlight = -1;
+                reviewedIdentity = null;
             }
         }
         if (pending != null) {
@@ -485,6 +494,8 @@ public final class CraftingPlanOverlay extends Screen {
             controls(); return;
         }
         unavailableSince = 0;
+        if (draft != null && draft.view().code().orderLimit() && ClientBrowsePlanner.orderLimit() == null)
+            change(intent, false);
         // 中文：最新显式意图是本地只读工作；松开滑块后不能仍受旧 MAX/卡片节奏阻挡。
         // The latest explicit intent is local read-only work. Do not leave it
         // behind an earlier MAX/card cadence after releasing the slider.
@@ -555,6 +566,16 @@ public final class CraftingPlanOverlay extends Screen {
             return;
         }
         var code = payload.draft().view().code();
+        if (work == Work.AUTHORIZE && (self.resourceScope != ClientBrowsePlanner.scopeVersion()
+                || !self.admissionReady() || code.orderLimit())) {
+            // 审阅后名额变化时保留原图，等待续租。拒绝和迟到回复都不能排队自动开工。
+            // Preserve the local graph across admission races. A denial or stale review never queues a retry.
+            self.reviewedIdentity = null;
+            self.queuedAction = false;
+            if (code.orderLimit() && ClientBrowsePlanner.orderLimit() == null) ClientBrowsePlanner.requestRefresh();
+            self.controls();
+            return;
+        }
         if (work == Work.CANDIDATE) {
             if (code != CraftingResultCode.REQUEST_THROTTLED) {
                 self.candidateStates.put(self.testingCandidate, code);
@@ -599,7 +620,7 @@ public final class CraftingPlanOverlay extends Screen {
             // Reuse the authorized catalog and candidate probe/confirmation
             // pipeline; do not extend recursive demands to unrelated outputs.
             self.draft = new CraftingService.Draft(self.draft.token(), self.draft.view(),
-                    ClientBrowsePlanner.outputChoices(self.draft.view(), self.intent, self.outputVariants));
+                    ClientBrowsePlanner.outputChoices(self.draft.view(), self.intent, self.outputVariants), self.draft.timedOrder());
         }
         if (self.pane == Pane.CHOICES) {
             // 刷新后自动路线和材质可能改变。保留分类和焦点，只更新本次草稿的目标与候选。
@@ -687,7 +708,8 @@ public final class CraftingPlanOverlay extends Screen {
             ClientBrowsePlanner.cancelDetails();
             return;
         }
-        self.notice = payload.resultCode() == CraftingResultCode.CREATED || payload.resultCode() == CraftingResultCode.PARTIAL_CREATED
+        self.notice = payload.resultCode().orderLimit() ? Component.empty()
+                : payload.resultCode() == CraftingResultCode.CREATED || payload.resultCode() == CraftingResultCode.PARTIAL_CREATED
                 ? text("completed") : Component.translatable("message.craftable.create." + payload.resultCode().name().toLowerCase(java.util.Locale.ROOT));
         self.change(self.intent, true);
     }
@@ -711,16 +733,43 @@ public final class CraftingPlanOverlay extends Screen {
         return true;
     }
 
+    // 只检查将提交的实际步骤。说明图中的炉子和未采用的候选都不占名额。
+    // Only submitted steps need a slot. Explanations and unused candidates may also contain furnaces.
+    private boolean currentTimedOrder() {
+        return draft != null && !dirty && draft.timedOrder() && resourceScope == ClientBrowsePlanner.scopeVersion();
+    }
+
+    private boolean admissionReady() {
+        if (draft == null) return false;
+        return !draft.timedOrder() || currentTimedOrder() && ClientBrowsePlanner.ready() && ClientBrowsePlanner.orderLimit() == null;
+    }
+
+    @javax.annotation.Nullable
+    Component orderLimitNotice() {
+        var limit = currentTimedOrder() ? ClientBrowsePlanner.orderLimit() : null;
+        return limit == null ? null : CraftableFeedback.orderLimitReason(limit);
+    }
+
+    @Override public Component getNarrationMessage() {
+        var message = orderLimitNotice();
+        return message == null ? super.getNarrationMessage() : super.getNarrationMessage().copy().append(" ").append(message);
+    }
+
     private void controls() {
         if (create == null) return;
         boolean ready = draft != null && !dirty && !queuedAction
                 && (pending == null || pending == Work.MAXIMUM) && pane != Pane.CHOICES;
         boolean token = ready && (localDraft && ClientBrowsePlanner.ready()
                 || !draft.token().equals(CraftingDetailPayloads.NO_TOKEN));
-        create.active = token && (draft.view().code() == CraftingResultCode.CREATED
+        create.active = token && admissionReady() && (draft.view().code() == CraftingResultCode.CREATED
                 || intent.partial() && intent.policy() != CraftRequest.PartialPolicy.NEVER
                     && draft.view().code() == CraftingResultCode.PARTIAL_CREATED);
-        create.setTooltip(draft != null && draft.view().code() == CraftingResultCode.PARTIAL_CREATED
+        var message = orderLimitNotice();
+        if (!java.util.Objects.equals(narratedReview, message)) {
+            narratedReview = message;
+            triggerImmediateNarration(true);
+        }
+        create.setTooltip(message == null && draft != null && draft.view().code() == CraftingResultCode.PARTIAL_CREATED
                 ? net.minecraft.client.gui.components.Tooltip.create(text("partial_delivery", items(draft.view().primary()))) : null);
         choicePage.visible = pane == Pane.CHOICES;
         // 浮窗只接管编辑操作，底层控件留在原位。候选探测也不触发刷新动画。
@@ -843,6 +892,31 @@ public final class CraftingPlanOverlay extends Screen {
         g.vLine(width - 11, 8, height - 9, 0xFF373737);
     }
 
+    Component statusMessage() {
+        // 中文：正常成功/审阅说明不占画布，真实失败仍可见；没有令牌时不能表现为可操作。
+        // Normal success/review instructions do not occupy the canvas. Keep
+        // actual failures visible; absence of a token never looks actionable.
+        var message = orderLimitNotice();
+        if (message != null) return message;
+        if (draft != null && (draft.view().code().orderLimit() || draft.timedOrder() && !admissionReady()))
+            return text("waiting");
+        if (draft == null) {
+            if (pending == Work.CONFIRM || notice.getString().isEmpty() && (pane == Pane.CHOICES || dirty
+                    || pending == Work.PREVIEW || pending == Work.FALLBACK)) return text("waiting");
+            return notice;
+        }
+        if (draft.view().code() == CraftingResultCode.FURNACE_QUEUED)
+            return Component.translatable("message.craftable.create.furnace_queued");
+        if (draft.view().code() == CraftingResultCode.PARTIAL_CREATED)
+            return text("partial_delivery", items(draft.view().primary()));
+        if ((draft.view().code() == CraftingResultCode.MISSING_INGREDIENTS
+                || draft.view().code() == CraftingResultCode.MISSING_FUEL) && !shortfalls.isEmpty())
+            return shortfalls.size() == 1 ? shortfalls.getFirst() : shortfalls.getFirst().copy().append("…");
+        if (draft.view().code() != CraftingResultCode.CREATED && draft.view().code() != CraftingResultCode.PARTIAL_CREATED)
+            return Component.translatable("reason.craftable." + draft.view().code().name().toLowerCase(java.util.Locale.ROOT));
+        return notice;
+    }
+
     @Override public void render(GuiGraphics g, int mx, int my, float partialTick) {
         // 切换语言不会重开背包。已截短和换行的清单要用新语言重新量宽。
         // A language reload can leave the menu open. Measure the clipped summary and wrapped rows again.
@@ -884,23 +958,7 @@ public final class CraftingPlanOverlay extends Screen {
             if (mx >= width - 32 && mx < width - 12 && my >= height - 49 && my < height - 36)
                 g.renderComponentTooltip(font, List.of(text("mixed_warning")), mx, my);
         }
-        // 中文：正常成功/审阅说明不占画布，真实失败仍可见；没有令牌时不能表现为可操作。
-        // Normal success/review instructions do not occupy the canvas. Keep
-        // actual failures visible; absence of a token never looks actionable.
-        Component status = notice;
-        if (draft == null) {
-            if (pending == Work.CONFIRM || notice.getString().isEmpty() && (choosing || dirty
-                    || pending == Work.PREVIEW || pending == Work.FALLBACK)) status = text("waiting");
-        }
-        else if (draft.view().code() == CraftingResultCode.FURNACE_QUEUED)
-            status = Component.translatable("message.craftable.create.furnace_queued");
-        else if (draft.view().code() == CraftingResultCode.PARTIAL_CREATED)
-            status = text("partial_delivery", items(draft.view().primary()));
-        else if ((draft.view().code() == CraftingResultCode.MISSING_INGREDIENTS
-                || draft.view().code() == CraftingResultCode.MISSING_FUEL) && !shortfalls.isEmpty())
-            status = shortfalls.size() == 1 ? shortfalls.getFirst() : shortfalls.getFirst().copy().append("…");
-        else if (draft.view().code() != CraftingResultCode.CREATED && draft.view().code() != CraftingResultCode.PARTIAL_CREATED)
-            status = Component.translatable("reason.craftable." + draft.view().code().name().toLowerCase(java.util.Locale.ROOT));
+        var status = statusMessage();
         if (!status.getString().isEmpty()) {
             g.fill(14, height - 62, width - 14, height - 51, 0xDD202020);
             g.drawString(font, font.substrByWidth(status, width - 36).getString(), 18, height - 61, 0xFFFFFFFF, false);

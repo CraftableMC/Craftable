@@ -90,9 +90,7 @@ public final class CraftingService {
     static Draft preview(ServerPlayer player, CraftRequest request, String choicePath,
             CraftPlan.Witness witness, long sequence, SearchBudget testBudget, LongSupplier remainingNanos) {
         long timingStart = WITNESS_TIMING_ENABLED ? System.nanoTime() : 0;
-        if (!validContext(player)) return new Draft(new UUID(0, 0),
-                org.craftablemc.craftable.planner.PlanView.failed(CraftingResultCode.INVALID_CONTEXT),
-                new org.craftablemc.craftable.planner.PlanView.Choices(List.of(), false));
+        if (!validContext(player)) return failedDraft(CraftingResultCode.INVALID_CONTEXT);
         CraftingSessions.discardOffer(player);
         if (witness != null && (!CraftingSessions.acceptSequence(player, sequence)
                 || !CraftingSessions.acceptsWitness(player, witness)))
@@ -126,18 +124,23 @@ public final class CraftingService {
                         "after-view", timingStart, timingScan, timingPrepare, timingView, timingChoices);
             // 显示不完整不能授权未披露的计划；部分诊断还须显式意图和有效策略。
             // Incomplete display cannot authorize an undisclosed plan; partial diagnostics also need intent and policy.
-            UUID token = view.complete() && (!view.primary().isEmpty())
-                    && (prepared.result().plan().filter(CraftPlan::partial).isEmpty()
-                        || request.partial() && prepared.request().policy() != CraftRequest.PartialPolicy.NEVER)
-                    ? CraftingSessions.offer(player, prepared, witness != null) : new UUID(0, 0);
-            return timedDraft(new Draft(token, view, choices), "return",
+            var plan = prepared.result().plan().orElse(null);
+            boolean eligible = view.complete() && !view.primary().isEmpty() && plan != null
+                    && (!plan.partial() || prepared.result().completeSearch() && request.partial()
+                        && prepared.request().policy() != CraftRequest.PartialPolicy.NEVER);
+            boolean timedOrder = eligible && plan.requiresTimedOrder(prepared.rules().timeCompression());
+            // 名额在审阅与开工之间仍可能变化。保留图和用料，满额时不发令牌。
+            // Review does not reserve capacity. Keep the graph and costs, but issue no token at the limit.
+            var limit = timedOrder ? FurnaceJobs.orderLimit(player) : null;
+            if (limit != null) view = view.withOrderLimit(limit);
+            UUID token = eligible && limit == null ? CraftingSessions.offer(player, prepared, witness != null) : new UUID(0, 0);
+            return timedDraft(new Draft(token, view, choices, timedOrder), "return",
                     timingStart, timingScan, timingPrepare, timingView, timingChoices);
         } catch (IllegalArgumentException rejected) {
             return failedDraft(CraftingResultCode.ENVIRONMENT_CHANGED);
         } catch (RuntimeException exception) {
             Craftable.LOGGER.error("Plan preview failed for {}", request.recipe(), exception);
-            return new Draft(new UUID(0, 0), org.craftablemc.craftable.planner.PlanView.failed(CraftingResultCode.INTERNAL_ERROR),
-                    new org.craftablemc.craftable.planner.PlanView.Choices(List.of(), false));
+            return failedDraft(CraftingResultCode.INTERNAL_ERROR);
         }
     }
 
@@ -227,6 +230,10 @@ public final class CraftingService {
                     return new Outcome(CraftingResultCode.MISSING_INGREDIENTS, null, plan.missing(), List.of());
                 }
                 if (!confirmed && (prepared.request.policy() == CraftRequest.PartialPolicy.CONFIRM || !plan.safePartial())) {
+                    if (plan.requiresTimedOrder(prepared.rules.timeCompression())) {
+                        var limit = FurnaceJobs.orderLimit(player);
+                        if (limit != null) return Outcome.failed(limit);
+                    }
                     return new Outcome(CraftingResultCode.CONFIRMATION_REQUIRED, plan, plan.missing(), prepared.delivery.drops());
                 }
             }
@@ -269,7 +276,7 @@ public final class CraftingService {
 
     private static Draft failedDraft(CraftingResultCode code) {
         return new Draft(new UUID(0, 0), org.craftablemc.craftable.planner.PlanView.failed(code),
-                new org.craftablemc.craftable.planner.PlanView.Choices(List.of(), false));
+                new PlanView.Choices(List.of(), false), false);
     }
 
     /**
@@ -403,7 +410,7 @@ public final class CraftingService {
             ResourceKey<Level> dimension, EnvironmentScanSettings scanSettings, List<ResourceLedger.Source> sources,
             List<ItemStack> mainSlots, int inventoryMaximum, Set<String> playerEndpoints, Set<String> endpointIds)
             implements Function<CraftPlan, CraftingResultCode> {
-        boolean deferred(CraftPlan plan) { return !rules.timeCompression() && plan.hasCooking(); }
+        boolean deferred(CraftPlan plan) { return plan.requiresTimedOrder(rules.timeCompression()); }
 
         @Override public CraftingResultCode apply(CraftPlan plan) {
             return deferred(plan) ? null : MainInventoryInsertion.simulate(mainSlots, inventoryMaximum,
@@ -461,7 +468,7 @@ public final class CraftingService {
     }
 
     public record Draft(UUID token, org.craftablemc.craftable.planner.PlanView view,
-            org.craftablemc.craftable.planner.PlanView.Choices choices) {}
+            PlanView.Choices choices, boolean timedOrder) {}
 
     public record Outcome(CraftingResultCode code, CraftPlan plan, List<CraftPlan.Missing> missing,
             List<net.minecraft.world.item.ItemStack> drops) {

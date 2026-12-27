@@ -63,7 +63,7 @@ final class LeaseReadinessScenario {
             // read-only MAX boundary must disable on expiry and enable now.
             for (boolean waiting : new boolean[]{false, true}) {
                 set(CraftingPlanOverlay.class, overlay, "pending", waiting ? maximumWork() : null);
-                ClientBrowsePlanner.receive(sameValueLease(grant, mc.level.getGameTime() - 1));
+                expire(grant);
                 overlay.tick();
                 require(!ClientBrowsePlanner.ready() && !create.active, "Expired lease left full confirm enabled; waiting=" + waiting);
                 ClientBrowsePlanner.receive(sameValueLease(grant, grant.expires()));
@@ -114,10 +114,20 @@ final class LeaseReadinessScenario {
         Craftable.LOGGER.warn("LEASE_READINESS PASS: controlled expired/renewed leases, immediate controls and read-only MAX wait; original scope/review/inventory restored");
     }
 
+    // 让当前租约自然过期的等价状态。网络入口应直接拒收更早的包。
+    // Age the current lease in place. The receiver must now discard older renewals.
+    static void expire(CraftingDetailPayloads.BrowseLease grant) {
+        try {
+            set(ClientBrowsePlanner.class, null, "grant", sameValueLease(grant, Minecraft.getInstance().level.getGameTime() - 1));
+        } catch (Exception failure) {
+            throw new AssertionError(failure);
+        }
+    }
+
     private static CraftingDetailPayloads.BrowseLease sameValueLease(CraftingDetailPayloads.BrowseLease value, long expires) {
         return new CraftingDetailPayloads.BrowseLease(value.menuId(), value.revision(), value.session(), value.recipes(), value.resources(),
                 expires, value.fingerprint(), null, value.settings(), value.workbench(), value.rules(),
-                value.furnaceMask(), value.unavailableMask());
+                value.furnaceMask(), value.unavailableMask(), value.orderLimit());
     }
     private static Object inventoryIdentity(Minecraft mc) {
         return CraftPlan.stackKeys(mc.player.getInventory().items.stream().map(net.minecraft.world.item.ItemStack::copy).toList());

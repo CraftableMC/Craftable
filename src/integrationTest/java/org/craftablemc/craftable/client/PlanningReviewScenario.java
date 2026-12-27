@@ -170,7 +170,7 @@ final class PlanningReviewScenario {
                         view.completedBatches(), view.nodes(), view.operations(), List.of(new ItemStack(Items.OAK_LOG, 2)),
                         view.primary(), view.surplus(), view.drops(), view.missing());
                 var field = overlay().getClass().getDeclaredField("draft"); field.setAccessible(true);
-                field.set(overlay(), new CraftingService.Draft(original.token(), changed, original.choices()));
+                field.set(overlay(), new CraftingService.Draft(original.token(), changed, original.choices(), original.timedOrder()));
                 click(create.getX() + 5, create.getY() + 5);
                 fullReview = FullReview.AUTHORITATIVE_REVIEW;
                 return false;

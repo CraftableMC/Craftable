@@ -44,16 +44,17 @@ public final class CraftingDetailPayloads {
 
     /**
      * 服务端有界浏览视图的有效期与规则副本。header 用于内容变化或一次补传，不能代替执行前刷新。
-     * unavailableMask 仅供显示，不能增减规划能力。
+     * 工位状态与名额独立。续租可更新名额，无需重传库存，不能据此预订或开工。
      * Expiry/rule copy for a bounded server browsing view; headers carry changed content or one re-sync, never replace pre-execution refresh.
-     * unavailableMask is presentation-only and cannot change planning capabilities.
+     * Quota renews independently of station availability and stock. It neither reserves nor authorizes an order.
      */
     public record BrowseLease(int menuId, long revision, UUID session, long recipes, long resources,
             long expires, String fingerprint, CraftingWire.SnapshotHeader header,
             org.craftablemc.craftable.config.EnvironmentScanSettings settings, boolean workbench,
             org.craftablemc.craftable.config.CraftableServerConfig.CraftingRules rules, int furnaceMask,
-            int unavailableMask) implements CustomPacketPayload {
+            int unavailableMask, @javax.annotation.Nullable CraftingResultCode orderLimit) implements CustomPacketPayload {
         public BrowseLease {
+            if (orderLimit != null && !orderLimit.orderLimit()) throw new IllegalArgumentException("Invalid order limit");
             identity(menuId, revision);
             java.util.Objects.requireNonNull(settings);
             java.util.Objects.requireNonNull(rules);
@@ -71,6 +72,8 @@ public final class CraftingDetailPayloads {
                     b.writeVarLong(p.recipes); b.writeVarLong(p.resources); b.writeLong(p.expires); b.writeUtf(p.fingerprint,64);
                     SettingsPayloads.writeScan(b, p.settings); b.writeBoolean(p.workbench); b.writeVarInt(p.furnaceMask);
                     b.writeVarInt(p.unavailableMask);
+                    b.writeBoolean(p.orderLimit != null);
+                    if (p.orderLimit != null) b.writeEnum(p.orderLimit);
                     SettingsPayloads.writeCrafting(b, p.rules);
                     b.writeBoolean(p.header != null);
                     if (p.header != null) { b.writeUUID(p.header.transfer()); b.writeVarInt(p.header.bytes()); b.writeVarInt(p.header.chunks()); b.writeBytes(p.header.digest()); }
@@ -81,12 +84,13 @@ public final class CraftingDetailPayloads {
                     boolean workbench = b.readBoolean();
                     int furnaceMask = b.readVarInt();
                     int unavailableMask = b.readVarInt();
+                    var orderLimit = b.readBoolean() ? b.readEnum(CraftingResultCode.class) : null;
                     var rules = SettingsPayloads.readCrafting(b);
                     CraftingWire.SnapshotHeader header = null;
                     if (b.readBoolean()) { UUID transfer = b.readUUID(); int bytes = b.readVarInt(), chunks = b.readVarInt(); byte[] digest = new byte[32]; b.readBytes(digest);
                         header = new CraftingWire.SnapshotHeader(session, transfer, recipes, resources, bytes, chunks, digest); }
                     return new BrowseLease(menu, revision, session, recipes, resources, expires, fingerprint, header,
-                            settings, workbench, rules, furnaceMask, unavailableMask);
+                            settings, workbench, rules, furnaceMask, unavailableMask, orderLimit);
                 });
         @Override public Type<BrowseLease> type() { return TYPE; }
     }
@@ -148,7 +152,7 @@ public final class CraftingDetailPayloads {
                     byte[] bytes = b.readByteArray(CraftingWire.MAX_DETAIL_BYTES);
                     var body = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(bytes), b.registryAccess(), ConnectionType.OTHER);
                     try {
-                        var draft = new CraftingService.Draft(body.readUUID(), CraftingWire.view(body), CraftingWire.choices(body));
+                        var draft = new CraftingService.Draft(body.readUUID(), CraftingWire.view(body), CraftingWire.choices(body), body.readBoolean());
                         if (body.isReadable()) throw new IllegalArgumentException("Trailing plan bytes");
                         return new PreviewResponse(menu, revision, draft);
                     } finally { body.release(); }
@@ -168,7 +172,7 @@ public final class CraftingDetailPayloads {
     }
 
     static CraftingService.Draft failed(CraftingResultCode code) {
-        return new CraftingService.Draft(NO_TOKEN, PlanView.failed(code), new PlanView.Choices(List.of(), false));
+        return new CraftingService.Draft(NO_TOKEN, PlanView.failed(code), new PlanView.Choices(List.of(), false), false);
     }
 
     /** 使用真实编解码路径试编码并释放临时缓冲区；失败只表示无法安全发送，不授予执行回退。 / Probe the real codec and release its buffer; failure means unsafe to send, never authority for an execution fallback. */
@@ -195,6 +199,7 @@ public final class CraftingDetailPayloads {
         buffer.writeUUID(draft.token());
         CraftingWire.view(buffer, draft.view());
         CraftingWire.choices(buffer, draft.choices());
+        buffer.writeBoolean(draft.timedOrder());
     }
 
     private static void identity(int menu, long revision) {

@@ -83,6 +83,7 @@ public final class InventoryClientSmoke {
         VERIFY_FEEDBACK_TOAST,
         VERIFY_FURNACE_PROGRESS,
         VERIFY_MULTIPLE_ORDERS,
+        VERIFY_ORDER_CAPACITY,
         VERIFY_FUEL_CHOICE,
         VERIFY_PROCESSING_STATIONS,
         VERIFY_STATION_TABS,
@@ -106,6 +107,7 @@ public final class InventoryClientSmoke {
     private static final FeedbackToastScenario feedbackToast = new FeedbackToastScenario();
     private static final FurnaceProgressScenario furnaceProgress = new FurnaceProgressScenario();
     private static final ParallelOrderScenario orders = new ParallelOrderScenario();
+    private static final OrderCapacityScenario capacity = new OrderCapacityScenario();
     private static final FuelChoiceScenario fuelChoice = new FuelChoiceScenario();
     private static final ProcessingStationScenario processingStations = new ProcessingStationScenario();
     private static final StationTabsScenario stationTabs = new StationTabsScenario();
@@ -146,6 +148,7 @@ public final class InventoryClientSmoke {
             if (++age > 600) throw new AssertionError("Timeout at step " + step
                     + (step == Step.VERIFY_FURNACE_PROGRESS ? " " + furnaceProgress.waitingFor()
                     : step == Step.VERIFY_MULTIPLE_ORDERS ? " " + orders.waitingFor()
+                    : step == Step.VERIFY_ORDER_CAPACITY ? " " + capacity.waitingFor()
                     : step == Step.VERIFY_CHUNK_ORDERS ? " " + chunkOrders.waitingFor()
                     : step == Step.VERIFY_FUEL_CHOICE ? " " + fuelChoice.waitingFor() : ""));
             if (step == Step.CONFIGURE_WORLD) {
@@ -471,6 +474,9 @@ public final class InventoryClientSmoke {
                 advance(Step.VERIFY_MULTIPLE_ORDERS);
             } else if (step == Step.VERIFY_MULTIPLE_ORDERS) {
                 if (!orders.tick(mc)) return;
+                advance(Step.VERIFY_ORDER_CAPACITY);
+            } else if (step == Step.VERIFY_ORDER_CAPACITY) {
+                if (!capacity.tick(mc)) return;
                 advance(Step.VERIFY_FUEL_CHOICE);
             } else if (step == Step.VERIFY_FUEL_CHOICE) {
                 if (!fuelChoice.tick(mc)) return;
@@ -493,6 +499,7 @@ public final class InventoryClientSmoke {
             try { lateConfirmation.close(); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             try { furnaceProgress.close(); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             try { orders.close(mc); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
+            try { capacity.close(mc); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             try { chunkOrders.close(mc); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             try { processingStations.close(mc); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
             try { stationTabs.close(mc); } catch (Throwable cleanup) { failure.addSuppressed(cleanup); }
@@ -518,6 +525,7 @@ public final class InventoryClientSmoke {
         if (step == Step.VERIFY_FEEDBACK_TOAST && !Minecraft.getInstance().options.hideGui) feedbackToast.rendered();
         if (step == Step.VERIFY_FURNACE_PROGRESS && !Minecraft.getInstance().options.hideGui) furnaceProgress.rendered();
         if (step == Step.VERIFY_MULTIPLE_ORDERS && !Minecraft.getInstance().options.hideGui) orders.rendered();
+        if (step == Step.VERIFY_ORDER_CAPACITY && !Minecraft.getInstance().options.hideGui) capacity.rendered();
         if (step == Step.VERIFY_FUEL_CHOICE && !Minecraft.getInstance().options.hideGui) fuelChoice.rendered();
         if (step == Step.VERIFY_STATION_TABS && !Minecraft.getInstance().options.hideGui) stationTabs.rendered();
     }

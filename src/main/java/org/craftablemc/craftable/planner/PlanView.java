@@ -24,6 +24,13 @@ public record PlanView(CraftingResultCode code, boolean workbench, boolean compl
         int completedBatches, List<Node> nodes, List<Operation> operations,
         List<ItemStack> consumed, List<ItemStack> primary, List<ItemStack> surplus,
         List<ItemStack> drops, List<CraftPlan.Missing> missing) {
+    /** 满额只阻止开工，已算出的材料和候选仍可查阅。 / Admission can fail without erasing the reviewed plan. */
+    public PlanView withOrderLimit(CraftingResultCode limit) {
+        if (!limit.orderLimit()) throw new IllegalArgumentException("Not an order limit");
+        return new PlanView(limit, workbench, complete, completedBatches, nodes, operations,
+                consumed, primary, surplus, drops, missing);
+    }
+
     public static final int MAX_NODES = 256;
     public static final int MAX_MISSING = 32;
     public static final int MAX_ESTIMATED_OUTPUT = MAX_NODES * SearchBudget.HARD_MAX_STEPS;

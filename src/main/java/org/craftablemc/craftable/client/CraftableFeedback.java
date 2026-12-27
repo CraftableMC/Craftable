@@ -86,6 +86,13 @@ public final class CraftableFeedback {
         return text;
     }
 
+    static Component orderLimitReason(CraftingResultCode limit) {
+        int max = org.craftablemc.craftable.execution.FurnaceJobs.MAX_PER_PLAYER;
+        return limit == CraftingResultCode.FURNACE_ORDER_LIMIT
+                ? Component.translatable("reason.craftable.furnace_order_limit", max, max)
+                : Component.translatable("reason.craftable.furnace_server_limit");
+    }
+
     public static void showCreateResult(CraftingResultCode resultCode, boolean detailed) {
         // 中文：沿用原版成功反馈：物品进入背包即可，不为每次成功再发通知。
         // Ordinary vanilla crafting does not announce every successful item.
@@ -110,6 +117,7 @@ public final class CraftableFeedback {
                     showToast(FAILURE_TITLE, message, Component.translatable("toast.craftable.reopen_short"));
             case PARTIAL_CREATED ->
                     showToast(RESULT_TITLE, message, Component.translatable("toast.craftable.prepared_short"));
+            case FURNACE_ORDER_LIMIT, FURNACE_SERVER_LIMIT -> showToast(FAILURE_TITLE, message, orderLimitReason(resultCode));
             default -> showToast(FAILURE_TITLE, message, Component.translatable("reason.craftable." + reason));
         }
     }

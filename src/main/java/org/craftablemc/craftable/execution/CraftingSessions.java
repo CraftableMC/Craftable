@@ -37,7 +37,8 @@ public final class CraftingSessions {
 
     /** 租约的展示位与资源快照来自同一次扫描。单纯的占用提示变化不刷新规划预算或授权。
      * Lease hints share the resource scan. A hint change alone cannot reset planning budgets or grant authority. */
-    public record BrowseCapture(BrowsingSnapshot snapshot, int unavailableMask) {}
+    public record BrowseCapture(BrowsingSnapshot snapshot, int unavailableMask,
+            @javax.annotation.Nullable CraftingResultCode orderLimit) {}
 
     public static BrowseCapture captureBrowsing(ServerPlayer player) {
         if (!CraftingService.validContext(player)) {
@@ -70,7 +71,8 @@ public final class CraftingSessions {
         if (owner.browsing == null || owner.browsing.dimension != player.level().dimension())
             owner.browsing = new BrowsingState(player.level().dimension());
         try {
-            return new BrowseCapture(owner.browsing.capture(player, world, recipes, owner.recipeVersion, rules), unavailable);
+            return new BrowseCapture(owner.browsing.capture(player, world, recipes, owner.recipeVersion, rules), unavailable,
+                    FurnaceJobs.orderLimit(player));
         } catch (RuntimeException failure) {
             // 捕获中断或超限不能续命旧授权。
             // An interrupted/oversized capture cannot renew the old grant.

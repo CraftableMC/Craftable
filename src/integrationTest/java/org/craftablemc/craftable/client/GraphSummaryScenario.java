@@ -118,7 +118,7 @@ final class GraphSummaryScenario {
         var draft = CraftingPlanOverlay.class.getDeclaredField("draft");
         draft.setAccessible(true);
         draft.set(screen, view == null ? null : new CraftingService.Draft(CraftingDetailPayloads.NO_TOKEN, view,
-                new PlanView.Choices(List.of(), false)));
+                new PlanView.Choices(List.of(), false), false));
         if (view == null) return;
         var projection = CraftingPlanOverlay.class.getDeclaredField("displayedView");
         projection.setAccessible(true);

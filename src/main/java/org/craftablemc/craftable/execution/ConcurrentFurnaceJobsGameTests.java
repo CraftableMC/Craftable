@@ -225,7 +225,7 @@ public final class ConcurrentFurnaceJobsGameTests {
             helper.assertTrue(FurnaceJobs.canStart(peer, work), "over-limit legacy orders blocked other players");
             while (jobs.size() < 64) jobs.add(copyOrder(ready, UUID.randomUUID()));
             reload(owner, saved);
-            helper.assertValueEqual(FurnaceJobs.startFailure(peer, work), CraftingResultCode.FURNACE_ORDER_LIMIT, "server limit");
+            helper.assertValueEqual(FurnaceJobs.startFailure(peer, work), CraftingResultCode.FURNACE_SERVER_LIMIT, "server limit");
             helper.assertValueEqual(serialized(peer).getList("Jobs", Tag.TAG_COMPOUND).size(), 64, "full world lost stored orders");
         } finally { reload(owner, before); cleanup(owner, a); cleanup(peer); }
         helper.succeed();

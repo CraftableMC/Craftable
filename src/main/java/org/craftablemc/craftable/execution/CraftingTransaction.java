@@ -45,7 +45,7 @@ final class CraftingTransaction {
             MainInventoryInsertion.Delivery delivery, boolean timeCompression) {
         if (!CraftingService.validContext(player)) return CraftingResultCode.INVALID_CONTEXT;
         if (!plan.hasMaterialChange()) return CraftingResultCode.MISSING_INGREDIENTS;
-        boolean timed = !timeCompression && plan.hasCooking();
+        boolean timed = plan.requiresTimedOrder(timeCompression);
         if (!player.serverLevel().dimension().equals(snapshot.dimension())) return CraftingResultCode.ENVIRONMENT_CHANGED;
         var stations = new EnumMap<WorkstationCapability, WorkstationEndpoint>(WorkstationCapability.class);
         var work = new ArrayList<FurnaceJobs.Work>();

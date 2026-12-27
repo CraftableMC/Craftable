@@ -90,7 +90,7 @@ public final class FurnaceJobs {
     static CraftingResultCode orderLimit(ServerPlayer player) {
         var store = TimedOrderStore.get(player.getServer());
         if (store.count(player.getUUID()) >= MAX_PER_PLAYER) return CraftingResultCode.FURNACE_ORDER_LIMIT;
-        return store.size() >= MAX_SERVER ? CraftingResultCode.FURNACE_ORDER_LIMIT : null;
+        return store.size() >= MAX_SERVER ? CraftingResultCode.FURNACE_SERVER_LIMIT : null;
     }
 
     @Nullable

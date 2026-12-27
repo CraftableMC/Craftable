@@ -39,7 +39,7 @@ public final class DetailsGameTests {
                     List.of(), List.of(), List.of(large, large, large), List.of(new ItemStack(Items.STICK)),
                     List.of(), List.of(), List.of());
             var payload = new org.craftablemc.craftable.network.CraftingDetailPayloads.PreviewResponse(0, 7,
-                    new CraftingService.Draft(java.util.UUID.randomUUID(), view, new PlanView.Choices(List.of(), false)));
+                    new CraftingService.Draft(java.util.UUID.randomUUID(), view, new PlanView.Choices(List.of(), false), false));
             org.craftablemc.craftable.network.CraftingDetailPayloads.PreviewResponse.CODEC.encode(buffer, payload);
             helper.assertTrue(buffer.readableBytes() < 65536, "oversized detail escaped byte cap");
             var decoded = org.craftablemc.craftable.network.CraftingDetailPayloads.PreviewResponse.CODEC.decode(buffer);
@@ -80,10 +80,11 @@ public final class DetailsGameTests {
             var buffer = new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.buffer(), player.registryAccess(), ConnectionType.OTHER);
             try {
                 var payload = new org.craftablemc.craftable.network.CraftingDetailPayloads.PreviewResponse(0, 1,
-                        new CraftingService.Draft(java.util.UUID.randomUUID(), view, choices));
+                        new CraftingService.Draft(java.util.UUID.randomUUID(), view, choices, true));
                 org.craftablemc.craftable.network.CraftingDetailPayloads.PreviewResponse.CODEC.encode(buffer, payload);
                 helper.assertTrue(buffer.readableBytes() < 65536, "ordinary graph exceeds byte cap");
                 var decoded = org.craftablemc.craftable.network.CraftingDetailPayloads.PreviewResponse.CODEC.decode(buffer);
+                helper.assertTrue(decoded.draft().timedOrder(), "wire lost timed order requirement");
                 helper.assertValueEqual(decoded.draft().view().operations().get(2).inputOrigins(),
                         view.operations().get(2).inputOrigins(), "wire lost shared origins");
                 helper.assertValueEqual(org.craftablemc.craftable.planner.CraftPlan.stackKeys(decoded.draft().view().consumed()),
@@ -203,7 +204,7 @@ public final class DetailsGameTests {
                 var req = new CraftRequest(root, batches, false, false, CraftRequest.PartialPolicy.EXPLICIT_SAFE, pins);
                 var view = PlanView.from(catalog, req, blocked, List.of(),
                         batches == 1 ? List.of() : List.of(new ItemStack(Items.GOLD_INGOT)));
-                var draft = new CraftingService.Draft(CraftingDetailPayloads.NO_TOKEN, view, new PlanView.Choices(List.of(), false));
+                var draft = new CraftingService.Draft(CraftingDetailPayloads.NO_TOKEN, view, new PlanView.Choices(List.of(), false), false);
                 var local = CraftingDetailPayloads.boundedLocal(draft, player.registryAccess());
                 CraftingDetailPayloads.PreviewResponse.CODEC.encode(buffer, new CraftingDetailPayloads.PreviewResponse(0, 1, draft));
                 var remote = CraftingDetailPayloads.PreviewResponse.CODEC.decode(buffer).draft();
