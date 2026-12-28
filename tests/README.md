@@ -34,8 +34,8 @@ CI 沿用 Gradle 标准 `build` 生命周期，当前[工作流](../.github/work
 | --- | --- | --- | --- |
 | unit | `cleanTest test` | 配置与模式、手势、预算、网络帧、快照接收、知识文件、翻译键/参数及纯 UI 几何 | 不验证真实菜单渲染、世界事务或局域网 |
 | server | `runGameTestServer` | 扫描与菜单资源、递归规划、余料/容量、事务回滚、见证攻击、规则与预算、缓存 | 不验证客户端帧或多设备延迟 |
-| inventory | `runClient -PcraftableClientSuite=inventory` | 加载世界时预热静态目录、首次浏览复用、原版配方书、筛选、C 制作、实体工作台、菜单材料移动、模式切换、药水效果、缺料图、手选燃料与「仅显示已有燃料」、MAX、分炉开单、跨区块交付与换维度、订单满额与恢复、服务端备用预览、迟到确认回复隔离 | 不代表所有装备操作或真实两机体验 |
-| planning | `runClient -PcraftableClientSuite=planning` | 目录与调度、未知结论、Shift+C、候选/材质、数量/MAX、实际成本、见证确认、部分合成、双语界面和设置 | 不代表任意模组目录、硬件或网络条件 |
+| inventory | `runClient -PcraftableClientSuite=inventory` | 目录预热、分类与筛选、轮播、左右键和连续制作、背包及工作台、模式切换、药水效果、缺料图、手选燃料和筛选、MAX、多订单、跨区块交付与换维度、满额恢复、备用预览和迟到回复 | 不代表所有装备操作或真实两机体验 |
+| planning | `runClient -PcraftableClientSuite=planning` | 目录与调度、未知结论、Shift+C、搜索与收藏、分格和轮播、配方与材质选择、数量与 MAX、实际成本、见证确认、部分合成、双语界面和设置 | 不代表任意模组目录、硬件或网络条件 |
 | settings | `runClient -PcraftableClientSuite=settings` | 导航、草稿与持久化、权威规则、白名单、专业页、双语排版和清理恢复 | 不包含延期 MAX 或完整 planning |
 | diagnostic + lease | planning 加 `-PcraftableClientDiagnostic=lease` | 确认按钮的租约过期、同值续期和只读 MAX 等待 | 在租约场景后结束，不能作为 planning 全量证据 |
 | diagnostic + timing | planning 加 `-PcraftableClientDiagnostic=timing` | 完整路线中的服务端审阅阶段计时 | 计时与日志有开销，不能作为无诊断性能样本 |
@@ -74,7 +74,10 @@ remote 由[专服夹具](remote.gradle)在同一次构建中另起一个 JVM，�
 | `execution/ProducerRouteGameTests`、`DetailsGameTests` | 羊毛数量不足和重复染色、铁裤腿的直接炉路线、整批候选排序及详情草图 |
 | `planner/MissingIdentityGameTests`、`network/BrowseTransferGameTests`、`recipe/KnowledgeGameTests` | 材料身份、实际快照发送与补传、静态关系和缓存边界 |
 | `execution/PlanningTestSupport`、`TransactionTestSupport` | 包内玩家/会话清理、搜索与资源快照辅助，供 GameTest 共用 |
-| `client/InventoryClientSmoke` | inventory 调度；具名场景覆盖连续制作、材料移动、迟到回复，以及 `FurnaceProgressScenario` 的计时加工、三种界面和背包领取 |
+| `client/InventoryClientSmoke`、`client/RepeatCraftScenario` | 背包场景调度、菜单材料移动、迟到回复、连续按 C 和退出详情后长按不重发 |
+| `client/recipebook/BookTabsChecks`、`client/recipebook/BookBrowsingChecks` | 分类布局、关键词搜索、翻分类页保留选择、创造目录顺序和可见配方的请求范围 |
+| `client/recipebook/BookRotationChecks`、`client/recipebook/BookFilterChecks`、`client/recipebook/BookBadgeChecks` | 同一成品的不同做法、同组材质、可合成筛选、底色、角标、提示和旁白 |
+| `client/FurnaceProgressScenario` | 铁锭按钮左键择优、计时加工、三种界面的进度和背包领取 |
 | `client/ParallelOrderScenario`、`ChunkOrderScenario`、`OrderSnapshotChecks` | 两张订单在三种菜单中的显示、滚轮切换、远处区块停转时另开一单，以及独立构造的进度包边界 |
 | `client/OrderCapacityScenario`、`FallbackOrderScenario` | 同页满额及恢复、备用审阅的提示和旁白、本地恢复、令牌过期、确认时满额、手动刷新和只扣一次 |
 | `client/RecipeChoiceChecks`、`RecipeCardScenario` | 背包组核对浮窗拖动、背包输入隔离、工作站筛选、键鼠翻页和异步更新时的定位。规划组核对中英文提示、产物槽状态、材料备选、产量、单步耗时和燃料换算 |

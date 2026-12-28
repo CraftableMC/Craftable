@@ -187,9 +187,13 @@ org/craftablemc/craftable/
 <a id="interaction"></a>
 ## 8. 配方书与真实菜单
 
-原版 `RecipeCollection` 在活动期投影为统一动态结果，退出时恢复原集合；显示全部配方不等于批量解锁。按钮当前展示的精确成品与组件决定图标、颜色、Tooltip、旁白和 C 目标，同成品替代可择优，不同材质成品不能静默互换。
+`RecipeBookCatalog` 按物品和组件归集做法，各配方保留自己的单次产量。`CreativeRecipeIndex` 提供分类、图标和顺序。`RecipeBookBrowser` 先按分类、搜索、收藏和可合成条件筛选，再按个人设置合并同组的成品。`RecipeBookEntry` 把留下的做法交给原版按钮轮播。浏览全部配方不会改变解锁状态。
 
-`UNKNOWN/PENDING/KNOWN` 与业务状态分开，视觉由明确的 `RecipeButtonVisualState` 选择；未完成结果不伪装成不可合成。未变结果不重建页面，资源刷新保留上一列表、页码和位置；已失效的旧绿不能继续授权。可见/悬停提升优先级，隐藏目标仍推进。
+`RecipeBookTabLayout` 按可用空间排出标签和箭头。`RecipeBookTabs` 按栏目 ID 保留选择，绘制和输入共用当前页的位置。“全部配方”和“收藏”固定在左侧，不占分类位置。翻页只改变能看到的标签，选中另一栏才切换浏览范围。配方分页仍由原版页面管理。关闭增强后还原原版交互。
+
+`RecipeButtonPresentation` 记录轮播到的配方（`displayed`）和为该成品选出的做法（`recipe`）。右键收藏当前成品，`C`、`Shift+C` 和提示里的产量使用 `recipe`。左键通常使用 `displayed`。只有同一成品的做法来自多个原版配方集合，且其中包含加工配方时，`RecipeBookPageMixin` 才将左键目标改为 `recipe`。按钮换了内容，等画出新成品再接受操作。见[配方书实施与复测](22-pre-m6-recipe-book.md)。
+
+`UNKNOWN/PENDING/KNOWN` 与合成结论分开。`RecipeButtonVisualState` 决定底色，首次检查和刷新都显示 `…`。刷新时可以保留上次的颜色，旧原因从提示和旁白中撤下，旧结论也不能用于可合成筛选。材料变化时尽量保留列表、页码和位置。优先检查可见和悬停的配方，后台继续处理其余候选。
 
 详情沿用原菜单和槽位生命周期。换数量或配方会使原方案和排队确认失效。重算期间可以保留链图供对照，旧清单和旧授权不能沿用。迟到回复必须匹配当前目标、修订及页面。配方书和浮窗如何选做法见 [ADR-0009](adr/0009-recipe-route-selection-in-plan-details.md)，物品链如何表达分流、缺料和余料见 [ADR-0011](adr/0011-plan-graph-presentation-and-interaction.md)。
 

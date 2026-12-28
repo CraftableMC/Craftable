@@ -22,9 +22,26 @@ Hover over the recipe you want to make:
 | Press C | Try one complete batch. For example, if a recipe makes four planks at once, you get all four. |
 | Double-press C on the same recipe when materials are missing | Request partial preparation. The first press still tries a full craft, and you need to release the key between presses. One failed press or holding the key won't automatically use up some of the materials. |
 | Shift+C | Open the crafting details to inspect the item chain, choose recipes, the final material and fuel, adjust the batch count or check MAX. Click **Craft** to request crafting. |
+| Right-click | Add the item on display to your favorites or remove it from the list. |
 | Left-click | If you've learned the crafting recipe and it fits the current grid, fill it with carried materials or show a ghost pattern. Other recipes open the detail view. Press C to use materials from nearby containers. |
 
 The default crafting key is C, and you can change it in vanilla Controls. Shift follows the rebound key. The crafting key won't steal chat or search input.
+
+### Finding recipes and saving favorites
+
+Click the compass at the top left for **All recipes**, or the gold star for **Favorites**. The Creative inventory tabs run along the top and bottom of the book, up to five per row. If the window is too short, the tabs move to the left as well. (It has to be pretty short, though. I doubt you'll ever need this.)
+
+If the tabs don't all fit on one page, two arrows appear at the bottom left of the book. Click them or scroll over the tabs to flip through the category pages.
+
+You can use the keyboard too. Click outside the search box first. Press **Alt + Left / Right** to switch categories, or **Alt + Page Up / Page Down** to flip through the category pages without changing your selection.
+
+Search by item name or ID. Try `@minecraft` for vanilla items or `#planks` to find planks by tag. Search only looks in the current category, so remember to go back to **All recipes** if you can't find something. Items without a Creative inventory category go under **Other**.
+
+The book still cycles through different materials on the same button. For example, oak and birch boats share a button by default. With the craftable filter on, only the boats you can make will appear. To give each boat its own button, turn off **Group recipes** in your personal settings.
+
+Hold **Ctrl** to pause the rotation. To favorite just the oak boat, right-click while it's showing. The little gold star in the top-left corner follows the oak boat. Right-click the oak boat again to remove it from your favorites.
+
+Different recipes for the same item still share one button. For example, planks give you four sticks per batch and bamboo gives you just one. Press **Shift+C** to choose the recipe yourself.
 
 ### Item chain
 
@@ -77,9 +94,10 @@ The symbol in the top-right corner refers to the current target:
 | Symbol | Meaning |
 | --- | --- |
 | `+` | You can craft one complete batch. |
-| `!` | The current target isn't craftable; the tooltip explains why. |
-| `~` | Partial preparation is possible, or the result is refreshing. |
-| `?` | Craftability is still unresolved, possibly because this calculation reached its limit. |
+| `~` | You can prepare some of the intermediate ingredients first. |
+| `!` | Craftable has confirmed you can't make this item right now. Check the tooltip for the reason. |
+| `?` | There's no definite answer yet. The calculation may have reached its limit. |
+| `…` | Craftable is checking or refreshing the result. |
 
 You can still try crafting while a result is refreshing. The page may keep the last known color for a while; the server checks the materials, space, and rules again when you actually craft. Computing or unknown doesn't mean you're missing materials.
 
@@ -209,7 +227,7 @@ Neither the whitelist nor No confirm bypasses unlocks, workstations, protected i
 ## Settings
 
 Find **Recipe Book** in the scrollable **Options → Accessibility Settings** list to open **Recipe Book Settings**.
-The main page has six personal preferences: recipe-book enhancements, unlocked-only display, detailed failure feedback, partial crafting, dropping leftovers, and double-press interval.
+The main page has seven personal settings. Along with **Recipe book aid**, **Group recipes** and **Unlocked only**, you can adjust failure messages, partial crafting, leftover drops and the double-press interval.
 
 ### World rules and the whitelist
 
@@ -239,7 +257,7 @@ If that sounds a little complicated, remember this: to keep ordinary-page edits,
 
 ## One more thing
 
-The Recipe Book can show all synchronized ordinary recipes by default. If you'd rather only see unlocked recipes, turn on **Unlocked only** in personal settings. That's just a display filter, though; it won't unlock recipes for you.
+By default, the Recipe Book also shows recipes you haven't unlocked yet. To hide them, turn on **Unlocked only** in your personal settings. Brewing recipes don't need to be unlocked, so you'll still see them. This setting only changes what you see. It won't unlock any recipes.
 
 To restrict crafting of locked recipes, use the world's recipe-unlock rule, `doLimitedCrafting`. Crafting follows that rule.
 

@@ -40,7 +40,7 @@ Craftable 不实现常驻自定义 HUD，也不自行绘制固定坐标通知。
 |---|---|---|
 | 水平/垂直检测范围 | SERVER | M1 已实现，M1.1 接入游戏内配置页 |
 | 配方书增强、失败详情、通知/旁白偏好 | CLIENT | M1/M3，M8 收尾 |
-| `BOX/EUCLIDEAN/LINE_OF_SIGHT/REACHABLE` 检测模式 | SERVER | M7.1 |
+| `BOX/EUCLIDEAN/LINE_OF_SIGHT/REACHABLE` 检测模式 | SERVER | 现用方盒，其他模式计划在 [Pre-M6.2](../01-roadmap.md#pre-m6-environment) 验证 |
 | 是否使用掉落物和实体库存 | SERVER | M7.2 |
 | 是否允许村民交易、生物互动及各动作子开关 | SERVER | M7.3 |
 | 是否允许无等待处理与批量上限 | SERVER | M5 |
