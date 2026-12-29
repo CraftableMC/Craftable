@@ -26,6 +26,9 @@ import org.craftablemc.craftable.Craftable;
 import org.craftablemc.craftable.client.menu.AmbientInventoryScreen;
 import org.craftablemc.craftable.client.mixin.RecipeBookComponentAccessor;
 import org.craftablemc.craftable.client.mixin.RecipeBookPageAccessor;
+import org.craftablemc.craftable.client.recipebook.RecipeBookBrowser;
+import org.craftablemc.craftable.client.recipebook.RecipeBookInputHandler;
+import net.neoforged.neoforge.client.event.ScreenEvent;
 
 /** 中文：隔离且显式启用的客户端/网络/UI 验收；反射仅观察 UI，所有确认仍走真实网络处理器，避免夹具绕过权威链。
  * English: Isolated, opt-in client/network/UI acceptance. Reflection inspects UI state
@@ -224,6 +227,17 @@ public final class PlanningClientSmoke {
                     && b.getCollection().getRecipes().stream().anyMatch(r -> r.id().equals(PICK))).findFirst().orElseThrow();
             var hover = RecipeBookPage.class.getDeclaredField("hoveredButton");
             hover.setAccessible(true); hover.set(page, button);
+            // 搜索刚重绑按钮时故意保留悬停，验证旧按键不能打开尚未画出的目标。
+            // A synthetic hover in the rebind tick cannot open an unseen replacement.
+            var shown = ((RecipeBookBrowser.Rotation) button).craftable$frame();
+            if (shown == null) {
+                int shift = org.lwjgl.glfw.GLFW.GLFW_MOD_SHIFT;
+                RecipeBookInputHandler.onKeyPressed(new ScreenEvent.KeyPressed.Pre(mc.screen, 67, 0, shift));
+                RecipeBookInputHandler.onKeyReleased(new ScreenEvent.KeyReleased.Pre(mc.screen, 67, 0, shift));
+                require(!CraftingPlanOverlay.active(), "Shift+C opened a rebound target before its first frame");
+                return;
+            }
+            require(shown.recipe().id().equals(PICK), "Shift+C would target the wrong product");
             review.openDetails(mc);
             next();
         }

@@ -33,34 +33,45 @@ final class SettingsPersistenceChecks {
     static boolean advance(SettingsScenarioState state, Minecraft mc) throws Exception {
         if (state.step == SettingsStep.CANCEL_PERSONAL_DRAFT && state.age > 2) {
             toggleEnhancements(mc);
+            toggle(mc, "mergeGroupedRecipes");
             require(SettingsFixture.preferences().equals(state.before), "Editing a personal draft saved before Done");
             mc.screen.keyPressed(256, 0, 0);
             require(SettingsFixture.preferences().equals(state.before), "Escape saved an unconfirmed personal draft");
             reopenMain(state, mc); state.next(); return false;
         }
         if (state.step == SettingsStep.SAVE_PERSONAL_DRAFT && state.age > 2) {
+            require(personalDraft(mc.screen).equals(state.before), "Escape leaked a personal draft into reopening");
             toggleEnhancements(mc);
+            // 无论测试前用哪种显示方式，都从明确关闭合并开始验证恢复默认。
+            // Test Defaults from an explicit opt-out, regardless of the initial book layout.
+            if (state.before.mergeGroupedRecipes()) toggle(mc, "mergeGroupedRecipes");
             setOption(binding(mc.screen, "partialPolicy").option(), DirectPreparationPolicy.Mode.CUSTOM);
             state.saved = personalDraft(mc.screen);
             click(mc.screen, CommonComponents.GUI_DONE.getString()); state.next(); return false;
         }
         if (state.step == SettingsStep.VERIFY_PERSONAL_FILE && state.age > 2) {
             require(SettingsFixture.preferences().equals(state.saved), "Done did not apply the registered client spec");
+            require(!CraftableClientConfig.mergeGroupedRecipes(), "Done did not preserve separate recipe buttons");
             verifySavedFile(state.saved);
             reopenMain(state, mc); state.next(); return false;
         }
         if (state.step == SettingsStep.CANCEL_PERSONAL_DEFAULTS && state.age > 2) {
             require(personalDraft(mc.screen).equals(state.saved), "Reopened native settings did not reload saved preferences");
             click(mc.screen, translated("defaults"));
-            require(personalDraft(mc.screen).equals(SettingsFixture.defaultPreferences()), "Defaults did not use registered spec defaults");
+            var defaults = personalDraft(mc.screen);
+            require(defaults.mergeGroupedRecipes() && defaults.equals(SettingsFixture.defaultPreferences()),
+                    "Defaults did not restore grouped recipes and the registered personal defaults");
             require(SettingsFixture.preferences().equals(state.saved), "Defaults saved without Done");
             click(mc.screen, CommonComponents.GUI_CANCEL.getString());
             require(SettingsFixture.preferences().equals(state.saved), "Cancel saved defaults");
+            verifySavedFile(state.saved);
             reopenMain(state, mc); state.next(); return false;
         }
         if (state.step == SettingsStep.SAVE_PERSONAL_DEFAULTS && state.age > 2) {
+            require(personalDraft(mc.screen).equals(state.saved), "Cancelled defaults leaked into reopening");
             click(mc.screen, translated("defaults")); click(mc.screen, CommonComponents.GUI_DONE.getString());
-            require(SettingsFixture.preferences().equals(SettingsFixture.defaultPreferences()), "Done did not persist defaults");
+            require(CraftableClientConfig.mergeGroupedRecipes() && SettingsFixture.preferences().equals(SettingsFixture.defaultPreferences()),
+                    "Done did not restore grouped recipes and the registered personal defaults");
             verifySavedFile(SettingsFixture.defaultPreferences());
             SettingsFixture.savePreferences(state.before);
             reopenMain(state, mc); state.next(); return false;
@@ -142,7 +153,11 @@ final class SettingsPersistenceChecks {
     }
 
     static void toggleEnhancements(Minecraft mc) throws Exception {
-        var option = binding(mc.screen, "recipeBookEnhancements").option();
+        toggle(mc, "recipeBookEnhancements");
+    }
+
+    private static void toggle(Minecraft mc, String name) throws Exception {
+        var option = binding(mc.screen, name).option();
         var list = (OptionsList) read(mc.screen, UiField.LIST); var widget = list.findOption(option);
         require(widget != null && widget.active, "Native personal toggle is unavailable");
         var old = option.get();
@@ -154,6 +169,7 @@ final class SettingsPersistenceChecks {
 
     static SettingsFixture.Preferences personalDraft(Screen screen) throws Exception {
         return new SettingsFixture.Preferences((boolean) binding(screen, "recipeBookEnhancements").option().get(),
+                (boolean) binding(screen, "mergeGroupedRecipes").option().get(),
                 (boolean) binding(screen, "detailedFailureFeedback").option().get(), (boolean) binding(screen, "unlockedOnly").option().get(),
                 (DirectPreparationPolicy.Mode) binding(screen, "partialPolicy").option().get(),
                 (boolean) binding(screen, "allowSurplusDrops").option().get(), (int) binding(screen, "doublePressMillis").option().get());
@@ -181,6 +197,7 @@ final class SettingsPersistenceChecks {
         try (var file = CommentedFileConfig.of(config.getFullPath())) {
             file.load();
             require((boolean) file.get("presentation.recipeBookEnhancements") == expected.recipeBookEnhancements()
+                    && (boolean) file.get("presentation.mergeGroupedRecipes") == expected.mergeGroupedRecipes()
                     && (boolean) file.get("presentation.detailedFailureFeedback") == expected.detailedFailureFeedback()
                     && (boolean) file.get("presentation.unlockedOnly") == expected.unlockedOnly()
                     && file.get("crafting.partialPolicy").equals(expected.partialMode().name())
@@ -195,7 +212,8 @@ final class SettingsPersistenceChecks {
                 "Personal default must follow the world's stricter rule rather than silently impose another whitelist");
         try {
             for (var mode : DirectPreparationPolicy.Mode.values()) {
-                var proposed = new SettingsFixture.Preferences(state.before.recipeBookEnhancements(), state.before.detailedFailureFeedback(),
+                var proposed = new SettingsFixture.Preferences(state.before.recipeBookEnhancements(),
+                        state.before.mergeGroupedRecipes(), state.before.detailedFailureFeedback(),
                         state.before.unlockedOnly(), mode, state.before.allowSurplusDrops(), state.before.doublePressMillis());
                 SettingsFixture.savePreferences(proposed);
                 require(CraftableClientConfig.partialMode() == mode && SettingsFixture.preferences().equals(proposed),

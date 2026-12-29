@@ -168,8 +168,7 @@ public final class RemoteClientSmoke {
                             (authorized - opened) / 1e6, (known - authorized) / 1e6, (known - opened) / 1e6,
                             ClientBrowsePlanner.searches(), ClientBrowsePlanner.slices());
                     var button = ProcessingStationScenario.button(mc, recipe);
-                    if (button == null || ClientRecipeStatusStore.get(recipe, false) != CraftingStatus.CRAFTABLE
-                            || !recipe.equals(RecipeButtonTargetResolver.preferredRecipe(button).id()))
+                    if (button == null || ClientRecipeStatusStore.get(recipe, false) != CraftingStatus.CRAFTABLE)
                         throw new AssertionError("Wrong or unavailable chest route");
                     ((RecipeBookComponentAccessor) RecipeBookProjection.component(mc.screen)).craftable$getSearchBox().setFocused(false);
                     RecipeChoiceChecks.point(button.getX() + 8, button.getY() + 8);
@@ -179,6 +178,12 @@ public final class RemoteClientSmoke {
                     var book = (RecipeBookComponentAccessor) RecipeBookProjection.component(mc.screen);
                     var hovered = ((RecipeBookPageAccessor) book.craftable$getRecipeBookPage()).craftable$getHoveredButton();
                     if (hovered == null || hovered != ProcessingStationScenario.button(mc, recipe)) return;
+                    // 保留首个求解结论的计时，等真实悬停帧再核对按 C 的目标和产量。
+                    // Time the first verdict above, then verify the rendered route and yield before pressing C.
+                    var frame = RecipeButtonTargetResolver.preferredRecipe(hovered);
+                    var output = frame.value().getResultItem(hovered.getCollection().registryAccess());
+                    if (!recipe.equals(frame.id()) || !output.is(Items.STICK) || output.getCount() != (visits == 0 ? 4 : 1))
+                        throw new AssertionError("Rendered chest route or yield differs from the funded recipe");
                     int key = CraftableKeyMappings.CREATE_ONE.getKey().getValue();
                     var press = new ScreenEvent.KeyPressed.Pre(mc.screen, key, 0, 0);
                     reply.code = null;

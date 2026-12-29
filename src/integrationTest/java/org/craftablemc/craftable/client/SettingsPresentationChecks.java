@@ -138,6 +138,9 @@ final class SettingsPresentationChecks {
         verifyConfigPresentation(mc);
         verifyPersonalModeCycle(mc);
         var list = (OptionsList) read(mc.screen, UiField.LIST);
+        require(((ContainerEventHandler) list).children().size() == (configOptions(mc.screen).size() + 1) / 2 + 2
+                && list.findOption(binding(mc.screen, "mergeGroupedRecipes").option()) != null,
+                "The recipe grouping option must fit in the preference rows above navigation and the explanation");
         var hints = rowWidgets(list).stream().filter(StringWidget.class::isInstance).toList();
         require(hints.size() == 1 && hints.getFirst().getMessage().getString().equals(translated("preferences_only"))
                 && hints.getFirst().getY() > ((Button) read(mc.screen, UiField.ADVANCED)).getY(),

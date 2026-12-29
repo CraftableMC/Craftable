@@ -99,7 +99,8 @@ final class ProcessingStationScenario {
             case BREWING -> {
                 var button = button(mc, AWKWARD);
                 require(button != null, "Awkward Potion name did not find its brewing route");
-                if (ClientRecipeStatusStore.reason(AWKWARD) != CraftingResultCode.CREATED) return false;
+                if (ClientRecipeStatusStore.reason(AWKWARD) != CraftingResultCode.CREATED
+                        || !InventoryClientSmoke.bookFrameCurrent()) return false;
                 require(RecipeButtonTargetResolver.preferredRecipe(button).id().equals(AWKWARD),
                         "Recipe book selected the wrong route for the displayed potion");
                 pressCreate(mc, button);

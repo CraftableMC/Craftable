@@ -1,6 +1,7 @@
 package org.craftablemc.craftable.client.recipebook;
 
 import java.util.HashMap;
+import javax.annotation.Nullable;
 import net.minecraft.resources.ResourceLocation;
 import org.craftablemc.craftable.api.CraftingResultCode;
 import org.craftablemc.craftable.api.CraftingStatus;
@@ -24,7 +25,8 @@ public final class ClientRecipeStatusStore {
     private static CraftRequest.PartialPolicy policy = CraftRequest.PartialPolicy.EXPLICIT_SAFE;
     private static long revision, authorityRevision, presentationRevision;
     private static boolean local, authorized;
-    private static long retainedBytes, displayBytes;
+    private static long retainedBytes, displayBytes, largestSuccessCost;
+    private static final int MAX_RECORDS = 16_384;
     private static final long MAX_RESULT_BYTES = 2L * 1024 * 1024;
     private ClientRecipeStatusStore() {}
 
@@ -34,10 +36,40 @@ public final class ClientRecipeStatusStore {
         return entry == null ? (vanillaCraftable && !local ? CraftingStatus.CRAFTABLE : CraftingStatus.BLOCKED) : entry.status();
     }
 
-    public static Lifecycle lifecycle(ResourceLocation id) {
-        if (local && !authorized) return Lifecycle.PENDING;
-        if (!STATUSES.containsKey(key(id)) && DISPLAY.containsKey(id)) return Lifecycle.PENDING;
-        return STATUSES.containsKey(key(id)) ? Lifecycle.KNOWN : Lifecycle.UNKNOWN;
+    public static Lifecycle lifecycle(ResourceLocation id) { return buttonState(id).lifecycle(); }
+
+    // 读一次当前证据和旧底色。目录表满或部分诊断受限都不会继续排队，也不改写完整判定。
+    // One read for current evidence and retained tint. Limits stop the check without rewriting full evidence.
+    record ButtonState(Lifecycle lifecycle, @Nullable DisplayEntry display, boolean limited) {
+        boolean craftable() {
+            return !limited && display != null && display.status() == CraftingStatus.CRAFTABLE;
+        }
+    }
+
+    // 筛选允许沿用刷新中的绿色，不沿用已经无法复查的绿色。大目录先跳过所有非绿色项。
+    // Keep green during refresh, never past the limit. Skip non-green rows before building a request.
+    static boolean availableForBook(ResourceLocation id) {
+        var display = DISPLAY.get(id);
+        return display != null && display.status() == CraftingStatus.CRAFTABLE && buttonState(id, display).craftable();
+    }
+
+    static ButtonState buttonState(ResourceLocation id) {
+        return buttonState(id, DISPLAY.get(id));
+    }
+
+    private static ButtonState buttonState(ResourceLocation id, @Nullable DisplayEntry display) {
+        boolean exhausted = display != null && display.code() == CraftingResultCode.SEARCH_BUDGET_EXCEEDED;
+        var request = key(id);
+        var current = STATUSES.get(request);
+        if (local && current == null && !fitsNewRecord(request))
+            return new ButtonState(Lifecycle.UNKNOWN, display, true);
+        if (local && !authorized) return new ButtonState(Lifecycle.PENDING, display, exhausted);
+        if (current == null)
+            return new ButtonState(display == null ? Lifecycle.UNKNOWN : Lifecycle.PENDING, display, exhausted);
+        boolean preparationLimited = current.status() != CraftingStatus.CRAFTABLE
+                && policy != CraftRequest.PartialPolicy.NEVER
+                && current.diagnosticCode() == CraftingResultCode.SEARCH_BUDGET_EXCEEDED;
+        return new ButtonState(Lifecycle.KNOWN, display, exhausted || preparationLimited);
     }
 
     public static CraftingStatus display(ResourceLocation id, boolean vanillaCraftable) {
@@ -59,7 +91,7 @@ public final class ClientRecipeStatusStore {
         local = authorized = false;
         STATUSES.clear();
         DISPLAY.clear();
-        retainedBytes = displayBytes = 0;
+        retainedBytes = displayBytes = largestSuccessCost = 0;
         revision++; authorityRevision++; presentationRevision++;
     }
     public static long revision() { return revision; }
@@ -69,6 +101,13 @@ public final class ClientRecipeStatusStore {
     public static void beginRefresh() {
         // 中文：资源变化撤销全部执行证据（仅容量变化也影响其他目标），但可保留旧按钮颜色作为显示。
         // English: Resource changes retire all execution evidence, since capacity can affect unrelated targets, but may retain old button colors.
+        // 表满时未能重查的旧色不能在下一轮重新入选。通常不必遍历显示表。
+        // Don't revive a stale success on the next refresh. Only inspect the table under capacity pressure.
+        if (mayExcludeSuccess() && DISPLAY.entrySet().removeIf(e ->
+                e.getValue().status() == CraftingStatus.CRAFTABLE && !canRecord(e.getKey()))) {
+            displayBytes = DISPLAY.keySet().stream().mapToLong(ClientRecipeStatusStore::displayWeight).sum();
+        }
+        if (!authorized && !STATUSES.isEmpty()) revision++;
         STATUSES.clear(); retainedBytes = 0;
         local = true;
         authorizeLocal(false);
@@ -80,20 +119,32 @@ public final class ClientRecipeStatusStore {
         drops = allowDrops; policy = partialPolicy;
     }
     private static CraftRequest key(ResourceLocation id) { return new CraftRequest(id, 1, false, drops, policy, java.util.Map.of()); }
+    static boolean sameBrowseKey(ResourceLocation id, CraftRequest request) {
+        return id.equals(request.recipe()) && key(id).equals(request.withPartial(false));
+    }
     public static boolean computed(ResourceLocation id) { return computed(key(id)); }
     public static boolean canRecord(ResourceLocation id) { return canRecord(key(id)); }
     public static boolean computed(CraftRequest request) { return STATUSES.containsKey(request.withPartial(false)); }
     public static boolean canRecord(CraftRequest request) {
-        return computed(request) || STATUSES.size() < 16_384
-                && retainedBytes + displayBytes + weight(request) + displayWeight(request.recipe()) <= MAX_RESULT_BYTES;
+        return computed(request) || fitsNewRecord(request);
+    }
+    private static boolean fitsNewRecord(CraftRequest request) {
+        return fits(weight(request) + displayWeight(request.recipe()));
+    }
+    private static boolean fits(long bytes) {
+        return STATUSES.size() < MAX_RECORDS && retainedBytes + displayBytes + bytes <= MAX_RESULT_BYTES;
+    }
+    private static boolean mayExcludeSuccess() {
+        return largestSuccessCost > 0 && !fits(largestSuccessCost);
     }
     private static long displayWeight(ResourceLocation id) { return 128L + 2L * id.toString().length(); }
     private static long weight(CraftRequest request) {
         // 中文：扩展身份含约束字符串，不能只计配方 ID；插入前在既有 2MiB 结果预留内计费。
         // Extended identities include constraint strings, not only a recipe ID.
         // Account them before insertion inside the existing 2 MiB result reserve.
-        long bytes = 256L + 2L * request.recipe().toString().length() + request.selections().entrySet().stream()
-                .mapToLong(e -> 128L + 2L * (e.getKey().length() + e.getValue().toString().length())).sum();
+        long bytes = 256L + 2L * request.recipe().toString().length();
+        for (var e : request.selections().entrySet())
+            bytes += 128L + 2L * (e.getKey().length() + e.getValue().toString().length());
         for (var entry : request.inputs().entrySet()) {
             var key = entry.getKey();
             bytes += 256L + 2L * (key.path().length() + key.owner().toString().length() + entry.getValue().toString().length());
@@ -172,7 +223,7 @@ public final class ClientRecipeStatusStore {
         } else {
             next = new StatusEntry(status, code, evidence, null, null, false);
         }
-        if (!STATUSES.containsKey(request)) retainedBytes += weight(request);
+        if (previous == null) retainedBytes += weight(request);
         if (!next.equals(STATUSES.put(request, next))) revision++;
         if (request.equals(key(request.recipe()))) {
             if (!DISPLAY.containsKey(request.recipe())) displayBytes += displayWeight(request.recipe());
@@ -183,10 +234,18 @@ public final class ClientRecipeStatusStore {
                     && next.diagnosticStatus() == CraftingStatus.PARTIAL && request.policy() != CraftRequest.PartialPolicy.NEVER;
             var display = new DisplayEntry(preparation ? CraftingStatus.PARTIAL : next.status(),
                     preparation ? next.diagnosticCode() : next.code());
-            if (!display.equals(DISPLAY.put(request.recipe(), display))) presentationRevision++;
+            if (display.status() == CraftingStatus.CRAFTABLE)
+                largestSuccessCost = Math.max(largestSuccessCost, weight(request) + displayWeight(request.recipe()));
+            if (!display.equals(DISPLAY.put(request.recipe(), display))) {
+                presentationRevision++;
+                return;
+            }
         }
+        // 详情或批量结果也会占用空间，即使没有新颜色，筛选成员也可能改变。
+        // A detail or batch result can change membership without writing a new tint.
+        if (previous == null && mayExcludeSuccess()) presentationRevision++;
     }
-    private record DisplayEntry(CraftingStatus status, CraftingResultCode code) {}
+    record DisplayEntry(CraftingStatus status, CraftingResultCode code) {}
     private record StatusEntry(CraftingStatus status, CraftingResultCode code,
             CraftSearch.FullEvidence evidence, CraftingStatus diagnosticStatus,
             CraftingResultCode diagnosticCode, boolean diagnosed) {}

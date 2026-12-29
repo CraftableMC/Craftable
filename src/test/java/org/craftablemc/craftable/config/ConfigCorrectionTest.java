@@ -130,6 +130,20 @@ class ConfigCorrectionTest {
         }
     }
 
+    @Test void groupingResultsDefaultsOnAndPreservesAnExplicitOptOut() {
+        var path = java.util.List.of("presentation", "mergeGroupedRecipes");
+        var config = CommentedConfig.inMemory();
+        CraftableClientConfig.SPEC.correct(config);
+        assertTrue((boolean) config.get(path));
+        config.set(path, false);
+        CraftableClientConfig.SPEC.correct(config);
+        assertFalse((boolean) config.get(path));
+        config.remove(path);
+        CraftableClientConfig.SPEC.correct(config);
+        assertTrue((boolean) config.get(path));
+        assertFalse(CraftableServerConfig.SPEC.getValues().contains(path));
+    }
+
     @Test void personalSettingUsesTheSameFourModesButHasNoIndependentRecipeList() {
         var values = ConfigSettings.values(CraftableClientConfig.SPEC);
         assertTrue(values.stream().noneMatch(value -> value.getPath()

@@ -13,6 +13,9 @@ separate recipe browser.
 
 - **Craft from your surroundings.** Use nearby resources and available
   workstations, while respecting container access and world rules.
+- **Find recipes by item.** The Recipe Book follows the categories and item
+  order of the Creative inventory. Right-click an item to save it, then
+  click the gold star on the left to find it in **Favorites**.
 - **Follow the recipe chain.** Inspect ingredients, choose supported alternatives,
   and review quantities before confirming a craft.
 - **Prepare what is possible, explicitly.** Request partial preparation when the
@@ -60,6 +63,7 @@ Hover a recipe in the Recipe Book, then use the default controls:
 | **C** | Craft one complete batch of the selected recipe. |
 | **When materials are insufficient, press and release C twice on the same target** | Explicitly request partial preparation; the first press attempts a full craft. |
 | **Shift+C** | Inspect the chain, choose recipes and fuel, and set the batch count. Click **Craft** to proceed. |
+| **Right-click** | Add the item on display to your favorites or remove it from the list. |
 
 In the recipe chain, **Maximum (MAX)** tells you how many times you can complete
 the selected recipe under current conditions. “At least” means that many batches

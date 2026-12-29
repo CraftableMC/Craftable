@@ -22,6 +22,7 @@ import org.craftablemc.craftable.api.CraftingResultCode;
 import org.craftablemc.craftable.client.menu.AmbientInventoryScreen;
 import org.craftablemc.craftable.client.mixin.RecipeBookComponentAccessor;
 import org.craftablemc.craftable.client.mixin.RecipeBookPageAccessor;
+import org.craftablemc.craftable.client.recipebook.BookBrowsingChecks;
 import org.craftablemc.craftable.client.recipebook.RecipeBookInputHandler;
 import org.craftablemc.craftable.config.CraftableClientConfig;
 import org.craftablemc.craftable.config.CraftableServerConfig;
@@ -78,10 +79,7 @@ final class LateConfirmationScenario {
                 if (!book.isVisible()) book.toggleVisibility();
                 ((RecipeBookComponentAccessor) book).craftable$getSearchBox().setValue(Items.DIAMOND_PICKAXE.getDescription().getString());
                 book.recipesUpdated();
-                var tabsField = net.minecraft.client.gui.screens.recipebook.RecipeBookComponent.class.getDeclaredField("tabButtons");
-                tabsField.setAccessible(true);
-                var all = (net.minecraft.client.gui.screens.recipebook.RecipeBookTabButton) ((List<?>) tabsField.get(book)).getFirst();
-                book.mouseClicked(all.getX() + 5, all.getY() + 5, 0);
+                BookBrowsingChecks.clickAll(book);
                 next(Phase.SEND);
             }
             case SEND -> {

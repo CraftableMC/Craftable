@@ -9,8 +9,7 @@
     "RecipeBookPageAccessor",
     "RecipeBookPageMixin",
     "RecipeButtonMixin",
-    "RecipeBookComponentMixin",
-    "RecipeCollectionMixin"
+    "RecipeBookComponentMixin"
   ],
   "injectors": {
     "defaultRequire": 1

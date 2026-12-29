@@ -28,6 +28,19 @@ public final class DoublePressGesture {
         return OptionalLong.of(linked);
     }
 
+    // 详情与普通制作共用按键，收起详情并不意味着已经松键。
+    // Details share the craft key. Closing them does not release it.
+    public boolean pressDetails() {
+        if (down) return false;
+        down = true;
+        cancelPair();
+        return true;
+    }
+
     public void release() { down = false; }
-    public void clear() { down = false; menu = null; target = null; previous = -1; }
+    // 换页或点击只断开双击，不能把仍按住的 C 当成又按了一次。
+    // Page changes and clicks end a pair, not the physical key press.
+    public void cancelPair() { menu = null; target = null; previous = -1; }
+    public void ignorePress() { cancelPair(); down = true; }
+    public void clear() { release(); cancelPair(); }
 }

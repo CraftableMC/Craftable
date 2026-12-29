@@ -18,6 +18,7 @@ import net.neoforged.neoforge.client.event.ScreenEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import org.craftablemc.craftable.client.menu.AmbientInventoryEvents;
 import org.craftablemc.craftable.client.mixin.OptionsListEntryAccessor;
+import org.craftablemc.craftable.client.recipebook.RecipeFavoriteChecks;
 import org.craftablemc.craftable.config.CraftableServerConfig;
 import org.craftablemc.craftable.config.DirectPreparationPolicy;
 
@@ -49,6 +50,7 @@ final class SettingsNavigationChecks {
             restoreValue(directList("directPreparationMode"), DirectPreparationPolicy.Mode.CUSTOM);
             restoreValue(directList("directPreparationAllowedRecipes"), List.of());
             verifyPersonalModePersistence(state);
+            RecipeFavoriteChecks.verify(mc.level.registryAccess());
             NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, ScreenEvent.Init.Post.class, state.initListener); state.initListenerRegistered = true;
             NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, ScreenEvent.Render.Post.class, state.captureListener); state.captureListenerRegistered = true;
             verifyAccessibilityAppendBoundaries(mc);

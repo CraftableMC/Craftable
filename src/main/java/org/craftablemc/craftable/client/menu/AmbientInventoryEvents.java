@@ -66,7 +66,6 @@ public final class AmbientInventoryEvents {
         if (mode != observedMode) {
             boolean returning = observedMode != null && !org.craftablemc.craftable.api.CraftableModePolicy.allows(observedMode)
                     && org.craftablemc.craftable.api.CraftableModePolicy.allows(mode);
-            org.craftablemc.craftable.client.recipebook.RecipeBookProjection.restoreVanilla();
             org.craftablemc.craftable.client.recipebook.ClientRecipeStatusStore.clear();
             org.craftablemc.craftable.client.recipebook.RecipeBookStatusHandler.clearRequestState();
             requestedFrom = null;
@@ -94,9 +93,6 @@ public final class AmbientInventoryEvents {
         // 中文：页面关闭为 null 不触发 Opening；等服务端正常关闭/归还包后再进入原版 UI。
         // Opening is NOT fired when Minecraft closes a screen to null. Wait
         // for the server's normal close/return packet, then enter vanilla UI.
-        if (org.craftablemc.craftable.client.recipebook.RecipeBookProjection.component(event.getScreen()) != null) {
-            org.craftablemc.craftable.client.recipebook.RecipeBookProjection.restoreVanilla();
-        }
         var mc = Minecraft.getInstance();
         if (event.getScreen() instanceof AmbientInventoryScreen && mc.gameMode != null
                 && mc.gameMode.getPlayerMode() == net.minecraft.world.level.GameType.CREATIVE) openCreativeAfterClose = true;
@@ -106,10 +102,6 @@ public final class AmbientInventoryEvents {
     public static void onOpening(ScreenEvent.Opening event) {
         var mc = Minecraft.getInstance();
         boolean allowed = org.craftablemc.craftable.client.recipebook.RecipeBookProjection.modeAllowed();
-        if (org.craftablemc.craftable.client.recipebook.RecipeBookProjection.active()
-                && org.craftablemc.craftable.client.recipebook.RecipeBookProjection.component(event.getNewScreen()) == null) {
-            org.craftablemc.craftable.client.recipebook.RecipeBookProjection.restoreVanilla();
-        }
         // 中文：迟到回复不能重开玩家已关闭的页面，应按原版 ID 关闭对应服务端菜单。
         // A delayed server reply must not reopen a screen the player has already
         // dismissed. Close the corresponding server menu using its vanilla ID.

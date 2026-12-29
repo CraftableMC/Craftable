@@ -1,17 +1,23 @@
 package org.craftablemc.craftable.client.mixin;
 
+import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.narration.NarrationElementOutput;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.recipebook.RecipeBookPage;
 import net.minecraft.client.gui.screens.recipebook.RecipeButton;
+import net.minecraft.client.gui.screens.recipebook.RecipeCollection;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.MutableComponent;
-import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.resources.ResourceLocation;
-import org.craftablemc.craftable.api.CraftingStatus;
-import org.craftablemc.craftable.client.CraftableKeyMappings;
-import org.craftablemc.craftable.client.recipebook.*;
+import net.minecraft.util.Mth;
+import net.minecraft.world.item.crafting.RecipeHolder;
+import org.craftablemc.craftable.client.recipebook.RecipeBookBrowser;
+import org.craftablemc.craftable.client.recipebook.RecipeBookEntry;
+import org.craftablemc.craftable.client.recipebook.RecipeBookProjection;
+import org.craftablemc.craftable.client.recipebook.RecipeButtonPresentation;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
@@ -21,138 +27,123 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-/** 中文：客户端配方按钮的声明式安全索引及显示接入；重载/退出的一帧内仍需独立保护旧索引。
- * 颜色、符号和说明来自显示状态，不授予执行权限；所有渲染路径均恢复原版绘制颜色。
- * English: Declarative client recipe-button hooks for safe indices and presentation, retaining index protection through reload/teardown frames.
- * Tints, badges and tooltips grant no execution authority; rendering restores vanilla draw color. */
+/** 原版仍绘制物品和弹跳动画。记录画出的这一帧，直到重绑或下一次绘制。
+ * Vanilla draws the item and its animation. Hold the displayed frame until rebind or the next draw. */
 @Mixin(RecipeButton.class)
-public abstract class RecipeButtonMixin extends AbstractWidget {
+public abstract class RecipeButtonMixin extends AbstractWidget implements RecipeBookBrowser.Rotation {
+    @Unique private RecipeButtonPresentation craftable$frame;
+    @Unique private List<RecipeHolder<?>> craftable$renderRoutes;
     @Shadow private int currentIndex;
     @Shadow private float time;
-    @Shadow private List<net.minecraft.world.item.crafting.RecipeHolder<?>> getOrderedRecipes() { throw new AssertionError(); }
+    @Shadow private List<RecipeHolder<?>> getOrderedRecipes() { throw new AssertionError(); }
+    @Shadow public abstract RecipeCollection getCollection();
+
     protected RecipeButtonMixin(int x, int y, int width, int height, Component message) { super(x, y, width, height, message); }
 
+    @Override public RecipeButtonPresentation craftable$frame() { return craftable$frame; }
+
+    @Override
+    public void craftable$show(ResourceLocation recipe) {
+        var frames = getOrderedRecipes();
+        for (int i = 0; i < frames.size(); i++) {
+            if (!frames.get(i).id().equals(recipe)) continue;
+            currentIndex = i;
+            time = i * RecipeButton.TICKS_TO_SWAP;
+            break;
+        }
+    }
+
     @Inject(method = "init", at = @At("TAIL"))
-    private void craftable$rebindIndex(net.minecraft.client.gui.screens.recipebook.RecipeCollection collection,
-            net.minecraft.client.gui.screens.recipebook.RecipeBookPage page, CallbackInfo ci) {
-        if (RecipeBookProjection.active()) currentIndex = 0;
+    private void craftable$rebindIndex(RecipeCollection collection, RecipeBookPage page, CallbackInfo ci) {
+        craftable$frame = null;
+        if (collection instanceof RecipeBookEntry) currentIndex = 0;
     }
 
     @Inject(method = "renderWidget", at = @At("HEAD"), cancellable = true)
     private void craftable$validRender(GuiGraphics gui, int x, int y, float delta, CallbackInfo ci) {
-        // 中文：退出增强模式后旧按钮仍可能存活一帧；索引保护不能随投影开关提前消失。
-        // Teardown can leave old buttons alive for one frame after the mode
-        // gate disables projection. Index safety must outlive that projection.
-        if (RecipeBookProjection.component(Minecraft.getInstance().screen) == null) return;
-        int size = getOrderedRecipes().size();
-        if (size == 0) { ci.cancel(); return; }
-        currentIndex = Math.floorMod(currentIndex, size);
-    }
-
-    @Inject(method = "getRecipe", at = @At("HEAD"), cancellable = true)
-    private void craftable$validSelection(CallbackInfoReturnable<net.minecraft.world.item.crafting.RecipeHolder<?>> ci) {
+        craftable$frame = null;
+        craftable$renderRoutes = null;
         if (RecipeBookProjection.component(Minecraft.getInstance().screen) == null) return;
         var ordered = getOrderedRecipes();
-        ci.setReturnValue(ordered.isEmpty() ? null : ordered.get(Math.floorMod(currentIndex, ordered.size())));
+        if (ordered.isEmpty()) ci.cancel();
+        else if (getCollection() instanceof RecipeBookEntry) craftable$renderRoutes = ordered;
     }
 
-    @Inject(method = "getTooltipText", at = @At("HEAD"), cancellable = true)
-    private void craftable$validTooltip(CallbackInfoReturnable<List<Component>> ci) {
-        if (RecipeBookProjection.component(Minecraft.getInstance().screen) == null) return;
-        int size = getOrderedRecipes().size();
-        if (size == 0) { ci.setReturnValue(new java.util.ArrayList<>()); return; }
-        currentIndex = Math.floorMod(currentIndex, size);
-    }
-
-    @Inject(method = "updateWidgetNarration", at = @At("HEAD"), cancellable = true)
-    private void craftable$validNarration(net.minecraft.client.gui.narration.NarrationElementOutput output, CallbackInfo ci) {
-        if (RecipeBookProjection.component(Minecraft.getInstance().screen) == null) return;
-        int size = getOrderedRecipes().size();
-        if (size == 0) { ci.cancel(); return; }
-        currentIndex = Math.floorMod(currentIndex, size);
-    }
-
-    @Redirect(method = "updateWidgetNarration", at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/network/chat/Component;translatable(Ljava/lang/String;)Lnet/minecraft/network/chat/MutableComponent;"))
-    private MutableComponent craftable$narrateDetailsGesture(String key) {
-        if (key.equals("narration.recipe.usage.more") && RecipeBookProjection.active()) return craftable$detailsHint();
-        return Component.translatable(key);
+    // 背景、物品和错位叠放共用原版本帧的排序。时间推进和 Ctrl 暂停仍归原版。
+    // Share vanilla ordering for tint, item and stacking within this draw. Vanilla owns the clock and Ctrl pause.
+    @Redirect(method = "renderWidget", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/gui/screens/recipebook/RecipeButton;getOrderedRecipes()Ljava/util/List;"))
+    private List<RecipeHolder<?>> craftable$reuseOrder(RecipeButton button) {
+        return craftable$renderRoutes != null ? craftable$renderRoutes : getOrderedRecipes();
     }
 
     @Redirect(method = "renderWidget", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/client/gui/GuiGraphics;blitSprite(Lnet/minecraft/resources/ResourceLocation;IIII)V"))
     private void craftable$background(GuiGraphics gui, ResourceLocation sprite, int x, int y, int width, int height) {
-        if (!RecipeBookProjection.active()) { gui.blitSprite(sprite, x, y, width, height); return; }
-        // 中文：原版绘完背景才更新索引；提前解析同一后继帧，使颜色、徽标、提示与 C 目标一致。
-        // Vanilla updates its index after the background blit. Resolve the
-        // same upcoming frame now so tint, badge, tooltip and C agree.
-        var rotatingRecipes = getOrderedRecipes();
-        int size = rotatingRecipes.size();
-        if (size > 0) currentIndex = Math.floorMod(net.minecraft.util.Mth.floor(time / 30.0F), size);
-        var button = (RecipeButton) (Object) this;
-        var visual = RecipeButtonTargetResolver.visualState(button, rotatingRecipes);
-        // 中文：保留原版单/多配方外形，统一中性底图；颜色只由显式显示状态决定。
-        // Keep vanilla's single/multiple-recipe shape with a neutral base; only the explicit visual state determines its color.
-        boolean many = sprite.getPath().equals("recipe_book/slot_many_craftable")
-                || sprite.getPath().equals("recipe_book/slot_many_uncraftable");
-        visual.drawButton(gui, many, x, y, width, height);
+        if (!(getCollection() instanceof RecipeBookEntry entry) || !RecipeBookProjection.active()) {
+            gui.blitSprite(sprite, x, y, width, height);
+            return;
+        }
+        // 原版在背景之后才更新索引。用同一个已推进的时钟取即将画出的成品。
+        // Vanilla updates the index just after the background. Read the same advanced clock.
+        int index = Math.floorMod(Mth.floor(time / RecipeButton.TICKS_TO_SWAP), craftable$renderRoutes.size());
+        craftable$frame = entry.presentation(craftable$renderRoutes.get(index));
+        craftable$frame.visual().drawButton(gui, craftable$renderRoutes.size() > 1, x, y, width, height);
     }
 
     @Inject(method = "renderWidget", at = @At("TAIL"))
-    private void craftable$symbol(GuiGraphics gui, int mouseX, int mouseY, float partialTick, CallbackInfo ci) {
-        if (!RecipeBookProjection.active()) return;
-        var button = (RecipeButton) (Object) this;
-        var lifecycle = RecipeButtonTargetResolver.lifecycle(button);
-        var target = RecipeButtonTargetResolver.preferredRecipe(button);
-        boolean limited = target != null && ClientRecipeStatusStore.displayReason(target.id())
-                == org.craftablemc.craftable.api.CraftingResultCode.SEARCH_BUDGET_EXCEEDED;
-        String symbol = limited || lifecycle == ClientRecipeStatusStore.Lifecycle.UNKNOWN ? "?"
-                : lifecycle == ClientRecipeStatusStore.Lifecycle.PENDING ? "~"
-                : switch (RecipeButtonTargetResolver.status(button)) {
-                    case CRAFTABLE -> "+"; case PARTIAL -> "~"; case BLOCKED -> "!";
-                };
-        // 中文：物品渲染使用正深度，仅晚画不够；徽标须高于物品且低于提示层。
-        // Item rendering writes at a positive depth; a later draw alone is not
-        // sufficient. Keep the badge above items but below the tooltip layer.
-        gui.pose().pushPose();
-        gui.pose().translate(0, 0, 250);
-        gui.drawString(Minecraft.getInstance().font, symbol, getX() + 18, getY() + 1, 0xFFFFFFFF, true);
-        gui.pose().popPose();
+    private void craftable$overlays(GuiGraphics gui, int x, int y, float partialTick, CallbackInfo ci) {
+        craftable$renderRoutes = null;
+        if (craftable$frame != null) craftable$frame.drawOverlays(gui, getX(), getY());
     }
 
-    @Inject(method = "getTooltipText", at = @At("RETURN"))
-    private void craftable$tooltip(CallbackInfoReturnable<List<Component>> ci) {
-        if (!RecipeBookProjection.active()) return;
-        // 中文：增强模式的路线入口在详情页，提示沿用玩家当前绑定的制作键。
-        // Enhanced route choices live in details. The prompt follows the player's current craft key.
-        ci.getReturnValue().removeIf(line -> line.getContents() instanceof TranslatableContents translation
-                && translation.getKey().equals("gui.recipebook.moreRecipes"));
-        var button = (RecipeButton) (Object) this;
-        var lifecycle = RecipeButtonTargetResolver.lifecycle(button);
-        var target = RecipeButtonTargetResolver.preferredRecipe(button);
-        if (target == null) return;
-        boolean limited = ClientRecipeStatusStore.displayReason(target.id())
-                == org.craftablemc.craftable.api.CraftingResultCode.SEARCH_BUDGET_EXCEEDED;
-        if (limited) {
-            ci.getReturnValue().add(Component.translatable("reason.craftable.search_budget_exceeded"));
-        } else if (lifecycle != ClientRecipeStatusStore.Lifecycle.UNKNOWN) {
-            var status = RecipeButtonTargetResolver.status(button);
-            Component label = Component.translatable("status.craftable." + status.name().toLowerCase(java.util.Locale.ROOT));
-            ci.getReturnValue().add(status == CraftingStatus.BLOCKED
-                    ? Component.translatable("tooltip.craftable.blocked_reason", label, Component.translatable("reason.craftable." +
-                        ClientRecipeStatusStore.displayReason(target.id()).name().toLowerCase(java.util.Locale.ROOT)))
-                    : label);
+    @Inject(method = "getRecipe", at = @At("HEAD"), cancellable = true)
+    private void craftable$validSelection(CallbackInfoReturnable<RecipeHolder<?>> ci) {
+        if (RecipeBookProjection.component(Minecraft.getInstance().screen) == null) return;
+        if (craftable$frame != null) ci.setReturnValue(craftable$frame.displayed());
+        else {
+            var ordered = getOrderedRecipes();
+            ci.setReturnValue(ordered.isEmpty() ? null : ordered.get(Math.floorMod(currentIndex, ordered.size())));
         }
-        if (lifecycle != ClientRecipeStatusStore.Lifecycle.KNOWN) ci.getReturnValue().add(Component.translatable("tooltip.craftable.pending"));
-        if (RecipeButtonTargetResolver.visualState(button, getOrderedRecipes()) == RecipeButtonVisualState.OTHER_VARIANT_CRAFTABLE)
-            ci.getReturnValue().add(Component.translatable("tooltip.craftable.other_variant_craftable"));
-        ci.getReturnValue().add(Component.translatable("tooltip.craftable.create_one",
-                CraftableKeyMappings.CREATE_ONE.getTranslatedKeyMessage()));
-        ci.getReturnValue().add(craftable$detailsHint());
     }
 
+    // 测量、新菜单同步或旁白可能早于首次绘制。只读预览不使这个格子可点击。
+    // An early tooltip or narration may precede the first frame. Reading it cannot enable clicks.
     @Unique
-    private static MutableComponent craftable$detailsHint() {
-        return Component.translatable("tooltip.craftable.recipe_details", CraftableKeyMappings.CREATE_ONE.getTranslatedKeyMessage());
+    private RecipeButtonPresentation craftable$description(RecipeBookEntry entry) {
+        if (craftable$frame != null) return craftable$frame;
+        var ordered = getOrderedRecipes();
+        return ordered.isEmpty() ? null : entry.presentation(ordered.get(Math.floorMod(currentIndex, ordered.size())));
+    }
+
+    @Inject(method = "getTooltipText", at = @At("HEAD"), cancellable = true)
+    private void craftable$tooltip(CallbackInfoReturnable<List<Component>> ci) {
+        if (RecipeBookProjection.component(Minecraft.getInstance().screen) == null) return;
+        if (getCollection() instanceof RecipeBookEntry entry && RecipeBookProjection.active()) {
+            var shown = craftable$description(entry);
+            // 每次悬停都交给物品处理当前修饰键和进阶提示，不追加按钮说明。
+            // Ask the item on each hover so modifiers and advanced tooltips stay live.
+            ci.setReturnValue(shown == null ? new ArrayList<>() : Screen.getTooltipFromItem(Minecraft.getInstance(), shown.output()));
+        } else if (!craftable$validIndex()) ci.setReturnValue(new ArrayList<>());
+    }
+
+    @Inject(method = "updateWidgetNarration", at = @At("HEAD"), cancellable = true)
+    private void craftable$narrate(NarrationElementOutput output, CallbackInfo ci) {
+        if (RecipeBookProjection.component(Minecraft.getInstance().screen) == null) return;
+        if (getCollection() instanceof RecipeBookEntry entry && RecipeBookProjection.active()) {
+            var shown = craftable$description(entry);
+            if (shown != null) shown.narrate(output);
+            ci.cancel();
+        } else if (!craftable$validIndex()) ci.cancel();
+    }
+
+    // 退出增强、重载及换页的一帧内仍需保护原版索引。
+    // Guard vanilla indices even during mode changes, reloads and page transitions.
+    @Unique
+    private boolean craftable$validIndex() {
+        int size = getOrderedRecipes().size();
+        if (size == 0) return false;
+        currentIndex = Math.floorMod(currentIndex, size);
+        return true;
     }
 }

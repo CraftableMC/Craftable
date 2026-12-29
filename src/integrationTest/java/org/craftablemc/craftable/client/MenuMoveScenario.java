@@ -82,12 +82,9 @@ final class MenuMoveScenario {
                     RecipeBookType.CRAFTING, true, true));
             ((RecipeBookComponentAccessor) book).craftable$getSearchBox().setValue(Items.OAK_PLANKS.getDescription().getString());
             book.recipesUpdated();
-            // 中文：前序烟测切过页签；搜索必须包含建筑配方，不能继承工具/杂项页签而漏目标。
-            // Earlier smoke phases switch tabs. Search must include building
-            // recipes, not inherit the last tools/misc tab from that phase.
-            var tabs = (java.util.List<?>) read(net.minecraft.client.gui.screens.recipebook.RecipeBookComponent.class, book, "tabButtons");
-            var all = (net.minecraft.client.gui.screens.recipebook.RecipeBookTabButton) tabs.getFirst();
-            book.mouseClicked(all.getX() + 5, all.getY() + 5, 0);
+            // 中文：先回到全部，避免前面切换栏目后找不到木板。
+            // Search across all categories regardless of the previous smoke test's selection.
+            BookBrowsingChecks.clickAll(book);
             advance(Phase.VERIFY_RESOURCE_MOVES); tick = 0; settle = 20;
             return false;
         }
