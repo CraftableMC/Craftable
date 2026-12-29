@@ -15,7 +15,7 @@
 
 当前使用方盒范围，只查已加载区块。附近放置的原版潜影盒按方块容器处理，物品形态的潜影盒、收纳袋内容和实体库存尚未接入。
 
-[Pre-M6.2](01-roadmap.md#pre-m6-environment) 计划在现有容器和工作站上增加距离、视线和可达性判定。[M7.1](01-roadmap.md#environment) 再接入实体和物品载体，按角色核对多个对象的身份、空间关系和权限。玩家移动、维度切换、区块卸载或参与对象变化时，旧绑定须失效或重新验证。
+[M7.1](01-roadmap.md#environment) 把检测对象扩展到实体和物品载体，按角色核对多个对象的身份、空间关系和权限。[M7.5](01-roadmap.md#reachability) 再按各自的访问入口和交互位置判断可达性。玩家移动、维度切换、区块卸载或参与对象变化时，旧绑定须失效或重新验证。
 
 M7.2 在授权范围内按实际库存根计量资源，先验证只读快照，再验证提取、写回和失败补偿。三类来源的风险各不相同。
 
@@ -134,7 +134,8 @@ M6 规划偏好包括保留或锁定材料、配方取舍和成本顺序。求�
 | 键 | 建议默认 | 范围/值 | 说明 |
 |---|---:|---|---|
 | `enabled` | `true` | 布尔 | 总开关 |
-| `detectionMode` | `BOX` | `BOX/EUCLIDEAN/LINE_OF_SIGHT/REACHABLE` | 现用方盒，Pre-M6.2 验证其余检测方式 |
+| `detectionMode` | `BOX` | `BOX/REACHABLE` | M7.5 增加可达性判定，旧世界沿用方盒和原有范围 |
+| `maxWalkDistance` | `8` | 0–16 | M7.5 可达模式的行走上限，0 表示只在原地操作，触及距离另算 |
 | `allowBlockInventories` | `true` | 布尔 | 普通方块容器 |
 | `allowEntityInventories` | `false` | 布尔 | M7.2 运输矿车等实体库存 |
 | `allowDroppedItems` | `false` | 布尔 | M7.2 拾取条件与实体竞态复验 |
@@ -142,7 +143,7 @@ M6 规划偏好包括保留或锁定材料、配方取舍和成本顺序。求�
 | `allowVillagerTrading` | `false` | 布尔 | M7.3 村民交易 |
 | `allowShearing` | `false` | 布尔 | M7.3 剪羊毛 |
 | `recipeVisibility` | `ALL` | `ALL/UNLOCKED_ONLY` | 是否尊重配方书解锁作为显示过滤；不改变服务端配方合法性 |
-| `scanPositionsPerTick` | `512` | 64–4096 | Pre-M6.2 每 tick 的环境扫描预算 |
+| `scanPositionsPerTick` | `512` | 64–4096 | M7.5 可达模式每人每 tick 检查候选对象和搜索路径的预算 |
 | `unknownPermissionPolicy` | `DENY` | `ALLOW/DENY` | M7.1 的未知权限策略，专用服务器建议 DENY，不能覆盖明确拒绝 |
 | `undoWindowSeconds` | `15` | 0–120 | M9 撤销窗口，0 表示关闭 |
 | `auditSuccessfulTransactions` | `false` | 布尔 | 默认只审计异常/拒绝 |

@@ -38,7 +38,7 @@
 
 M5 已完成。原版工作站已接入物品链，可以逐步换做法、指定燃料，也可以在不同工位同时加工。实际游玩和自动回归见 [M5 验收记录](20-m5-acceptance.md#closure)，以后改到相关功能时可以按[游玩清单](20-m5-acceptance.md#scenarios)复测。
 
-[Pre-M6.1 配方书分类、排序与外观](22-pre-m6-recipe-book.md)已完成。下一项是 [Pre-M6.2 工作环境判定](01-roadmap.md#pre-m6-environment)，先在现有容器和工作站上验证距离、视线与可达性。
+[Pre-M6 的配方书调整](22-pre-m6-recipe-book.md)已完成。工作环境暂时沿用方盒范围，等三套 API 接好后再做 [M7.5 工作环境可达性与增量检测](01-roadmap.md#reachability)。
 
 第一阶段覆盖 M0–M8。[M6 统一生产模型与智能规划](01-roadmap.md#m6)和 [M7 统一接入规范与原版扩展](01-roadmap.md#m7) 可并行推进。M7 负责公开存储、工作站与世界交互、配方三套 API。[M8](01-roadmap.md#m8) 整合新能力的界面、反馈和无障碍操作，完成第一阶段验收后进入首次 Beta 发布准备。第二阶段从 [M9 安全撤销与历史](01-roadmap.md#m9) 开始，[M10](01-roadmap.md#m10) 面向具体第三方模组做兼容与体验扩展。
 
