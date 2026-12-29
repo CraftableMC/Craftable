@@ -524,6 +524,10 @@ final class OutputVariantScenario {
         capturePixel(mc, button, 2, button.getHeight() - 4, name, sample -> {
             var shown = ((RecipeBookBrowser.Rotation) button).craftable$frame();
             require(shown.visual() == expected && drawn(button, SPRUCE), "Captured a different output frame");
+            BookTooltipChecks.verifyItem(button);
+            require(BookTooltipChecks.spoken(button).contains(Component.translatable(
+                            "tooltip.craftable.other_variant_craftable").getString())
+                    == (expected == RecipeButtonVisualState.OTHER_VARIANT_CRAFTABLE), "Wrong variant narration");
             assertTint(sample, expected);
             if (expected == RecipeButtonVisualState.OTHER_VARIANT_CRAFTABLE) alternativePixel = sample;
             else require(sample != alternativePixel, "Rendered blocked/other-variant colors are identical");
@@ -543,6 +547,10 @@ final class OutputVariantScenario {
                             && RecipeButtonTargetResolver.preferredRecipe(button).id().equals(frame),
                     "Favorite capture switched products: " + name);
             require((float) read(button, "animationTime") <= 0, "Favorite capture caught a bouncing button: " + name);
+            BookTooltipChecks.verifyItem(button);
+            require(BookTooltipChecks.spoken(button).contains(Component.translatable(expected
+                    ? "screen.craftable.book.unfavorite" : "screen.craftable.book.favorite").getString()),
+                    "Favorite narration did not follow the displayed product");
             require((sample == 0xFF32CFFF) == expected, "Favorite star mismatch " + name
                     + " expected=" + expected + " pixel=" + Integer.toUnsignedString(sample, 16));
             Craftable.LOGGER.warn("RECIPE_BUTTON_STAR target={} favorite={} abgr={}", frame, expected,

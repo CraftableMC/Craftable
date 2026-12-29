@@ -79,12 +79,12 @@ Also, when the interface gets too narrow, vanilla's Recipe Book overlaps part of
 
 ### Recipe colors and corner symbols
 
-Recipes use colors to show their state, with more detail in the tooltip. Here's the rough idea—these are descriptions of how the colors look, not exact color-chart names:
+The color of each recipe button shows its status. I've named the colors by eye, so take the names as a rough guide.
 
 | Color | State | What it means |
 | --- | --- | --- |
 | Green | Craftable | The recipe currently shown can be crafted completely. |
-| Red | Not craftable | The current target can't be crafted completely. Check the tooltip for the reason. |
+| Red | Not craftable | You can't make the item shown right now. |
 | Pale yellow background | Partially craftable | Some materials are missing, but you can prepare some of the intermediate ingredients first. |
 | Pale pinkish red | Another material in this button is craftable | Take fences, for example: the material currently shown isn't craftable, but another one in the same button is. You can wait for it to cycle around or choose it in details. |
 | White / vanilla background | No conclusion | Craftability hasn't been worked out yet, or there's no usable result for now. |
@@ -95,7 +95,7 @@ The symbol in the top-right corner refers to the current target:
 | --- | --- |
 | `+` | You can craft one complete batch. |
 | `~` | You can prepare some of the intermediate ingredients first. |
-| `!` | Craftable has confirmed you can't make this item right now. Check the tooltip for the reason. |
+| `!` | Craftable has confirmed you can't make this item right now. |
 | `?` | There's no definite answer yet. The calculation may have reached its limit. |
 | `…` | Craftable is checking or refreshing the result. |
 

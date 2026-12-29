@@ -19,7 +19,6 @@ import net.minecraft.client.gui.screens.recipebook.RecipeBookPage;
 import net.minecraft.client.gui.screens.recipebook.RecipeCollection;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateRecipesPacket;
 import net.minecraft.network.protocol.game.ServerboundPlaceRecipePacket;
@@ -40,6 +39,7 @@ import org.craftablemc.craftable.Craftable;
 import org.craftablemc.craftable.client.menu.AmbientInventoryScreen;
 import org.craftablemc.craftable.client.mixin.RecipeBookComponentAccessor;
 import org.craftablemc.craftable.client.mixin.RecipeBookPageAccessor;
+import org.craftablemc.craftable.client.recipebook.BookTooltipChecks;
 import org.craftablemc.craftable.client.recipebook.ClientBrowsePlanner;
 import org.craftablemc.craftable.client.recipebook.ClientBrowsePlanner.StationStatus;
 import org.craftablemc.craftable.client.recipebook.ClientRecipeStatusStore;
@@ -244,11 +244,7 @@ final class FurnaceProgressScenario {
                 // 多路线按钮以前会打开小窗并截获下一次点击。先走真实右键，再检查炉类左键。
                 // A multi-route button used to open a popup and intercept the next click. Exercise right click before the cooking left click.
                 require(button.getCollection().getRecipes(false).size() > 1, "Popup suppression fixture lacks visible alternatives");
-                var tooltipKeys = button.getTooltipText().stream().map(line -> line.getContents())
-                        .filter(TranslatableContents.class::isInstance).map(TranslatableContents.class::cast)
-                        .map(TranslatableContents::getKey).toList();
-                require(tooltipKeys.contains("tooltip.craftable.recipe_details") && !tooltipKeys.contains("gui.recipebook.moreRecipes"),
-                        "Merged button did not replace the vanilla popup hint with its details shortcut");
+                BookTooltipChecks.verifyItem(button);
                 require(book.mouseClicked(button.getX() + 5, button.getY() + 5, 1)
                         && book.mouseClicked(button.getX() + 5, button.getY() + 5, 1), "Could not toggle iron favorite twice");
                 require(!vanillaPopup(page).isVisible() && !CraftingPlanOverlay.active(),

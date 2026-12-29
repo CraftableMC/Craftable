@@ -62,17 +62,22 @@ public final class BookFilterChecks {
         }
     }
 
-    private static void rotation(Minecraft mc, RecipeBookEntry stick, RecipeBookEntry oak, RecipeBookEntry birch,
-                                 RecipeBookEntry iron) throws Exception {
-        ClientRecipeStatusStore.beginLocal();
-        ClientRecipeStatusStore.authorizeLocal(true);
-        // 原版按钮读取独立的筛选开关，不触碰当前玩家的设置或新配方高亮。
-        // Give the vanilla button its own filter and highlight state.
+    // 原版按钮读取独立的筛选开关，不触碰当前玩家的设置或新配方高亮。
+    // Give the vanilla button its own filter and highlight state.
+    static RecipeBookPage isolatedPage(Minecraft mc) {
         var page = new RecipeBookPage() {
             private final RecipeBook isolated = new RecipeBook();
             @Override public RecipeBook getRecipeBook() { return isolated; }
         };
         page.init(mc, 0, 0);
+        return page;
+    }
+
+    private static void rotation(Minecraft mc, RecipeBookEntry stick, RecipeBookEntry oak, RecipeBookEntry birch,
+                                 RecipeBookEntry iron) throws Exception {
+        ClientRecipeStatusStore.beginLocal();
+        ClientRecipeStatusStore.authorizeLocal(true);
+        var page = isolatedPage(mc);
         ordered(page, stick);
         put(STICK, false);
         put(BAMBOO, true);
@@ -181,6 +186,7 @@ public final class BookFilterChecks {
         ClientRecipeStatusStore.beginRefresh();
         ClientRecipeStatusStore.authorizeLocal(true);
         routes(oak, "refresh", OAK);
+        BookRotationChecks.verify(isolatedPage(Minecraft.getInstance()), oak, oak.getRecipes());
         require(frame(oak, OAK).badge() == Badge.CHECKING && frame(oak, OAK).visual() == RecipeButtonVisualState.CRAFTABLE
                 && RecipeBookBrowser.visible(scope, true, true, previous).equals(previous), "Refreshing lost the old green group");
         put(BIRCH, true);

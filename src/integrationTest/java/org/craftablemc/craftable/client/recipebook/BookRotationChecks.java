@@ -63,6 +63,7 @@ final class BookRotationChecks extends GuiGraphics {
         if (button.getRecipe() != expected || (frame == null ? null : frame.displayed()) != expected
                 || many != multiple || rear != stack || front != (expected != null))
             throw new AssertionError("Unexpected frame, stack or background for " + expected);
+        if (expected != null) BookTooltipChecks.verifyItem(button);
     }
 
     @Override public void blitSprite(ResourceLocation sprite, int x, int y, int width, int height) {

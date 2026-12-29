@@ -10,6 +10,7 @@ import net.minecraft.client.gui.screens.recipebook.RecipeButton;
 import net.minecraft.client.gui.screens.recipebook.RecipeBookComponent;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.item.Items;
@@ -201,14 +202,13 @@ public final class InventoryClientSmoke {
                 // Observe the first real button before its resource reply. Missing evidence is not a shortage.
                 var first = button(STICK);
                 var state = ClientRecipeStatusStore.lifecycle(STICK);
-                var lines = first.getTooltipText();
+                var lines = BookTooltipChecks.verifyItem(first);
                 Craftable.LOGGER.warn("BOOK_FIRST_OPEN lifecycle={} display={} text={}", state,
                         ClientRecipeStatusStore.hasDisplay(STICK), lines.stream().map(line -> line.getString()).toList());
                 if (state == ClientRecipeStatusStore.Lifecycle.PENDING && !ClientRecipeStatusStore.hasDisplay(STICK)) {
-                    require(lines.stream().anyMatch(line -> line.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents t
-                                    && t.getKey().equals("tooltip.craftable.pending"))
-                            && lines.stream().noneMatch(line -> line.getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents t
-                                    && t.getKey().equals("tooltip.craftable.blocked_reason")),
+                    var spoken = BookTooltipChecks.spoken(first);
+                    require(spoken.contains(Component.translatable("tooltip.craftable.pending").getString())
+                            && !spoken.contains(Component.translatable("reason.craftable.missing_ingredients").getString()),
                             "First pending button reported a material shortage");
                 }
                 advance(Step.VERIFY_CHEST_PREVIEW);
@@ -290,17 +290,24 @@ public final class InventoryClientSmoke {
                         .craftable$getSearchBox().setValue(Items.DIAMOND_PICKAXE.getDescription().getString());
                 ((InventoryScreen) mc.screen).getRecipeBookComponent().recipesUpdated();
                 advance(Step.VERIFY_MISSING_WORKSTATION);
+            } else if (step == Step.VERIFY_MISSING_WORKSTATION && age == 70) {
+                var button = button(ResourceLocation.withDefaultNamespace("diamond_pickaxe"));
+                RecipeChoiceChecks.point(button.getX() + 5, button.getY() + 5);
             } else if (step == Step.VERIFY_MISSING_WORKSTATION && age > 80) {
                 require(mc.screen instanceof InventoryScreen, "No-table menu was not vanilla 2x2");
                 var button = button(ResourceLocation.withDefaultNamespace("diamond_pickaxe"));
                 require(RecipeButtonTargetResolver.status(button) == CraftingStatus.BLOCKED, "Pickaxe not blocked without table");
                 require(ClientRecipeStatusStore.reason(RecipeButtonTargetResolver.preferredRecipe(button).id())
                         == org.craftablemc.craftable.api.CraftingResultCode.MISSING_WORKSTATION, "Missing workstation reason lost");
-                String concise = net.minecraft.network.chat.Component.translatable("tooltip.craftable.blocked_reason",
-                        net.minecraft.network.chat.Component.translatable("status.craftable.blocked"),
-                        net.minecraft.network.chat.Component.translatable("reason.craftable.missing_workstation")).getString();
-                require(button.getTooltipText().stream().filter(line -> line.getString().equals(concise)).count() == 1,
-                        "Missing single-line status/reason tooltip");
+                String concise = Component.translatable("tooltip.craftable.blocked_reason",
+                        Component.translatable("status.craftable.blocked"),
+                        Component.translatable("reason.craftable.missing_workstation")).getString();
+                BookTooltipChecks.verifyItem(button);
+                var spoken = BookTooltipChecks.spoken(button);
+                require(spoken.contains(concise) && spoken.indexOf(concise) == spoken.lastIndexOf(concise),
+                        "Missing or repeated workstation reason in narration");
+                Screenshot.grab(mc.gameDirectory, "inventory-smoke-item-tooltip.png", mc.getMainRenderTarget(), ignored -> {});
+                RecipeChoiceChecks.point(1, 1);
                 // 实际 2x2 菜单的 3x3 配方左键打开详情，避免错位的虚影。
                 // Left-click a 3x3 recipe through the actual 2x2 menu to check that it opens details.
                 require(mc.screen.mouseClicked(button.getX() + 5, button.getY() + 5, 0) && CraftingPlanOverlay.active(),

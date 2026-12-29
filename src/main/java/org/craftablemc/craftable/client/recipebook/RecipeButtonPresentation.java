@@ -64,9 +64,9 @@ public record RecipeButtonPresentation(RecipeHolder<?> displayed, RecipeHolder<?
         }
     }
 
-    // 只在悬停或旁白需要时拼装文字。每次只给一个当前结论。
-    // Construct text only on demand, with exactly one current verdict.
-    Component verdict() {
+    // 状态、数量和操作提示只在生成按钮旁白时组装。
+    // Compose status, yield and controls only for button narration.
+    private Component verdict() {
         return switch (badge) {
             case CHECKING -> Component.translatable("tooltip.craftable.pending");
             case UNKNOWN -> Component.translatable(reason == CraftingResultCode.SEARCH_BUDGET_EXCEEDED
@@ -81,17 +81,6 @@ public record RecipeButtonPresentation(RecipeHolder<?> displayed, RecipeHolder<?
 
     private Component favoriteHint() {
         return Component.translatable(favorite ? "screen.craftable.book.unfavorite" : "screen.craftable.book.favorite");
-    }
-
-    public void appendTooltip(List<Component> lines) {
-        lines.add(verdict());
-        if (visual == RecipeButtonVisualState.OTHER_VARIANT_CRAFTABLE)
-            lines.add(Component.translatable("tooltip.craftable.other_variant_craftable"));
-        var create = Component.translatable("tooltip.craftable.create_one", CraftableKeyMappings.CREATE_ONE.getTranslatedKeyMessage());
-        if (output.getCount() > 1) create.append(" ×" + output.getCount());
-        lines.add(create);
-        lines.add(Component.translatable("tooltip.craftable.recipe_details", CraftableKeyMappings.CREATE_ONE.getTranslatedKeyMessage()));
-        lines.add(favoriteHint());
     }
 
     public void narrate(NarrationElementOutput out) {

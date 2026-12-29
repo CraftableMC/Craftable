@@ -18,6 +18,7 @@ import net.neoforged.neoforge.client.event.ScreenEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import org.craftablemc.craftable.Craftable;
 import org.craftablemc.craftable.api.CraftingResultCode;
+import org.craftablemc.craftable.client.CraftableKeyMappings;
 import org.craftablemc.craftable.client.recipebook.RecipeButtonPresentation.Badge;
 
 /** 只控制显示状态，使用当前木棍配方和实际绘制方法，不改菜单、收藏或计算结果。
@@ -54,6 +55,7 @@ public final class BookBadgeChecks {
                 try {
                     if (screen != event.getScreen()) throw new AssertionError("Badge capture lost the inventory screen");
                     render(mc, event.getGuiGraphics());
+                    BookTooltipChecks.verifyExternal(mc, event.getGuiGraphics());
                     frame.complete(null);
                 } catch (Exception | AssertionError failure) {
                     frame.completeExceptionally(failure);
@@ -84,9 +86,13 @@ public final class BookBadgeChecks {
         for (var sample : SAMPLES) {
             var display = new RecipeButtonPresentation(recipe, recipe, output, sample.visual, sample.badge, sample.reason,
                     !displays.isEmpty());
-            verifyDescription(display);
+            verifyNarration(display);
             displays.add(display);
         }
+        verifyNarration(new RecipeButtonPresentation(recipe, recipe, output, RecipeButtonVisualState.OTHER_VARIANT_CRAFTABLE,
+                Badge.BLOCKED, CraftingResultCode.MISSING_INGREDIENTS, false));
+        verifyNarration(new RecipeButtonPresentation(recipe, recipe, output, RecipeButtonVisualState.UNKNOWN,
+                Badge.UNKNOWN, null, false));
         gui.flush();
         gui.pose().pushPose();
         try {
@@ -147,27 +153,37 @@ public final class BookBadgeChecks {
         gui.flush();
     }
 
-    private static void verifyDescription(RecipeButtonPresentation display) {
-        var lines = new ArrayList<Component>();
-        display.appendTooltip(lines);
+    // 单独核对旁白。刷新可以保留绿色，但不能读出过期的“可合成”或缺料原因。
+    // Check narration independently. Refresh may keep a green tint without announcing stale success or shortages.
+    private static void verifyNarration(RecipeButtonPresentation display) {
         var narration = new ScreenNarrationCollector();
         narration.update(display::narrate);
         var spoken = narration.collectNarrationText(true);
-        var verdict = lines.getFirst().getString();
         var expected = switch (display.badge()) {
-            case CRAFTABLE -> "status.craftable.craftable";
-            case PARTIAL -> "status.craftable.partial";
-            case BLOCKED -> "reason.craftable.missing_ingredients";
-            case UNKNOWN -> "reason.craftable.search_budget_exceeded";
-            case CHECKING -> "tooltip.craftable.pending";
+            case CRAFTABLE -> Component.translatable("status.craftable.craftable");
+            case PARTIAL -> Component.translatable("status.craftable.partial");
+            case BLOCKED -> Component.translatable("tooltip.craftable.blocked_reason",
+                    Component.translatable("status.craftable.blocked"), Component.translatable("reason.craftable.missing_ingredients"));
+            case UNKNOWN -> Component.translatable(display.reason() == null
+                    ? "status.craftable.limited" : "reason.craftable.search_budget_exceeded");
+            case CHECKING -> Component.translatable("tooltip.craftable.pending");
         };
-        if (!verdict.contains(Component.translatable(expected).getString()) || !spoken.contains(verdict)
-                || !spoken.contains("×4"))
-            throw new AssertionError(display.badge() + " tooltip/narration mismatch: " + verdict + " / " + spoken);
-        for (String key : List.of("tooltip.craftable.pending", "reason.craftable.missing_ingredients")) {
-            var text = Component.translatable(key).getString();
-            if (!expected.equals(key) && (spoken.contains(text) || lines.stream().anyMatch(l -> l.getString().contains(text))))
-                throw new AssertionError(display.badge() + " leaked " + text);
+        var key = CraftableKeyMappings.CREATE_ONE.getTranslatedKeyMessage();
+        boolean add = spoken.contains(Component.translatable("screen.craftable.book.favorite").getString());
+        boolean remove = spoken.contains(Component.translatable("screen.craftable.book.unfavorite").getString());
+        boolean other = spoken.contains(Component.translatable("tooltip.craftable.other_variant_craftable").getString());
+        if (!spoken.contains(display.output().getHoverName().getString()) || !spoken.contains("×4 " + expected.getString())
+                || !spoken.contains(Component.translatable("tooltip.craftable.create_one", key).getString())
+                || !spoken.contains(Component.translatable("tooltip.craftable.recipe_details", key).getString())
+                || add == remove || remove != display.favorite()
+                || other != (display.visual() == RecipeButtonVisualState.OTHER_VARIANT_CRAFTABLE))
+            throw new AssertionError(display.badge() + " narration mismatch: " + spoken);
+        var rest = spoken.replace(expected.getString(), "");
+        for (String id : List.of("tooltip.craftable.pending", "reason.craftable.missing_ingredients",
+                "status.craftable.craftable", "status.craftable.partial", "status.craftable.limited",
+                "reason.craftable.search_budget_exceeded")) {
+            if (rest.contains(Component.translatable(id).getString()))
+                throw new AssertionError(display.badge() + " leaked " + id + " in " + spoken);
         }
     }
 

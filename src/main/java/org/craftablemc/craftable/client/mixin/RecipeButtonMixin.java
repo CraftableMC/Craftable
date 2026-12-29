@@ -121,10 +121,9 @@ public abstract class RecipeButtonMixin extends AbstractWidget implements Recipe
         if (RecipeBookProjection.component(Minecraft.getInstance().screen) == null) return;
         if (getCollection() instanceof RecipeBookEntry entry && RecipeBookProjection.active()) {
             var shown = craftable$description(entry);
-            if (shown == null) { ci.setReturnValue(List.of()); return; }
-            var lines = new ArrayList<>(Screen.getTooltipFromItem(Minecraft.getInstance(), shown.output()));
-            shown.appendTooltip(lines);
-            ci.setReturnValue(lines);
+            // 每次悬停都交给物品处理当前修饰键和进阶提示，不追加按钮说明。
+            // Ask the item on each hover so modifiers and advanced tooltips stay live.
+            ci.setReturnValue(shown == null ? new ArrayList<>() : Screen.getTooltipFromItem(Minecraft.getInstance(), shown.output()));
         } else if (!craftable$validIndex()) ci.setReturnValue(new ArrayList<>());
     }
 

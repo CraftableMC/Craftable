@@ -113,8 +113,9 @@ final class RepeatCraftScenario {
             var shown = ((RecipeBookBrowser.Rotation) anchor).craftable$frame();
             require(shown != null && shown.displayed().id().equals(BAMBOO) && anchor.getRecipe() == shown.displayed()
                     && shown.recipe().id().equals(STICK) && shown.output().getCount() == 4
-                    && anchor.getTooltipText().stream().anyMatch(l -> l.getString().contains("×4")),
+                    && BookTooltipChecks.spoken(anchor).contains("×4"),
                     "Bamboo frame changed the funded shortcut or advertised its one-stick yield");
+            BookTooltipChecks.verifyItem(anchor);
             // 纯合成组保留原版左键。只点击页面取回配方，不让外层组件实际装填。
             // For a crafting-only group, test the page click without sending the enclosing component's placement.
             require(page.mouseClicked(anchor.getX() + 5, anchor.getY() + 5, 0, 0, 0, 147, 166)
